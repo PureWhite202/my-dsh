@@ -1,0 +1,9 @@
+- insert:
+    - id: yue2-studio-mcp
+      name: '@deepseek-ai/dsh-mcp-client'
+      config:
+        serverName: yue2
+        transport: streamable-http
+        url: http://127.0.0.1:8791/mcp
+        failOnStartupError: false
+        startupTimeoutMs: 20000

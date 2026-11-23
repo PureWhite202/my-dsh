@@ -11,13 +11,15 @@
 | [dsh-turn-chime](plugins/dsh-turn-chime/) | 一轮结束、模型反问时各响一声 | 自制 |
 | [dsh-auto-archive](plugins/dsh-auto-archive/) | 启动时归档闲置会话 | 自制 |
 | [superpowers-dsh](plugins/superpowers-dsh/SOURCE.md) | 技能与工作流：TDD、调试、计划、并行子代理、代码评审 | npm 0.5.0 |
-| [dsh-memory-evolve](plugins/dsh-memory-evolve/SOURCE.md) | 记忆、待办 | github |
-| [dsh-purewhite-toolkit](plugins/dsh-purewhite-toolkit/) | 自用工具集：截图、只读与智能体模式预设、证据优先与写作规范注入 | 自制 |
+| [dsh-purewhite-toolkit](plugins/dsh-purewhite-toolkit/) | 自用工具集：截图、只读与智能体模式预设、技能懒加载、证据优先与写作规范注入 | 自制 |
+| [dsh-mnemon](plugins/dsh-mnemon/SOURCE.md) | 可插拔的上下文与记忆层：source、strategy 组合，带分层记忆与自演化技能 | npm 0.5.48 |
 | [dshmarket](plugins/dshmarket/SOURCE.md) | 插件市场：浏览、搜索、一键安装社区插件 | npm 1.73.17 |
-| [ds-harness-remote](plugins/ds-harness-remote/SOURCE.md) | P2P 端到端加密远程访问 DSH 工作区 | npm 0.6.5 |
-| [dsh-genui](plugins/dsh-genui/SOURCE.md) | 生成式 UI：回复里内联渲染图表、表单、看板，操作可回传模型 | npm 0.3.3 |
+| [ds-harness-remote](plugins/ds-harness-remote/SOURCE.md) | P2P 端到端加密远程访问 DSH 工作区 | npm 0.6.7 |
+| [yue2-studio-mcp](plugins/yue2-studio-mcp/) | 把本机 YuE2 Studio 的按钮接成 MCP 工具（`mcp__yue2__*`） | 自制 |
 
 `dsh-talk-map-local`（会话地图本地大改版 v0.1.23）于 2026-11-17 从仓库移除：本机现用源码在 `default-workspace\dsh-talk-map`，需要历史版本时从 git 历史取（移除前最后一个提交 `e817cef`）。
+
+2026-11-24：移除 `plugins/dsh-genui`、`plugins/dsh-memory-evolve` 两个只含来源记录的目录（本机均未安装）；新增 `plugins/dsh-mnemon`（npm 来源记录）与 `plugins/yue2-studio-mcp`（自制 bundle，源码入库）。本机还装着 `dsh-balance-strip`（npm 0.1.5，上游 github.com/CPHWQ/dsh-balance-strip），这次按需暂不入库。
 
 ## 技能
 
@@ -35,7 +37,7 @@
 
 2026-11-17：`config/AGENTS.md` 里的「证据优先，减少幻觉」与「写作规范（Humanizer-zh 分类版）」两块移到 `dsh-purewhite-toolkit` 插件的 `prompts/`，由插件的 `policies` 模块经系统提示词注入；AGENTS.md 只保留前面几节，写作规范的「来源」小节不再保留。旧版全文：`git show 922268f:config/AGENTS.md`。
 
-codex/grok/hermes/kimi-cli-calling 和 memory-consolidate 由 `dsh-memory-evolve` 启动时自动同步到 `~/.agents/skills`，不在仓库存储。
+`codex`/`grok`/`hermes`/`kimi-cli-calling` 与 `memory-consolidate` 原本由 `dsh-memory-evolve` 启动时同步到 `~/.agents/skills`，不在仓库存储。该插件于 2026-11-24 从仓库移除，本机也确认未安装；`~/.agents/skills/memory-consolidate` 这份残留同日删除，备份在 `~/.dsh/backups/skills/memory-consolidate-20261124`。
 
 ## 配置
 

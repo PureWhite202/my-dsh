@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "YuE2 Studio connection",
+    "description": "Connects the YuE2 Studio app running on this computer at http://127.0.0.1:8791/mcp so the agent can drive its studio tools: song and cover jobs, the stem split, MIDI transcription, audio processing, dataset preparation and the training run. YuE2 Studio must be open with the connection enabled in Settings > Agent (MCP). Its tools appear as mcp__yue2__<name>; call studio_status before giving instructions, and use studio_wait rather than polling. When the app is closed the tools stay listed but calls fail until the connection reconnects; the client gives up after ten consecutive failed attempts until the configuration is reloaded or the harness restarts."
+  }
+}

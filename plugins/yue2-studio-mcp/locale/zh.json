@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "YuE2 Studio 连接",
+    "description": "连接本机正在运行的 YuE2 Studio（http://127.0.0.1:8791/mcp），让智能体直接驱动它的工作室工具：歌曲与翻唱任务、分轨、MIDI 转录、音频处理、数据集准备和训练。需要 YuE2 Studio 保持打开，并在「设置 → 智能体（MCP）」里启用了连接。工具以 mcp__yue2__<名称> 出现；下指令前先调用 studio_status，等待任务用 studio_wait 而不是反复轮询。关掉 Studio 后工具仍在列表里但调用会失败，直到连接恢复；连续十次失败后客户端会停止重连，需要重载配置或重启 Harness。"
+  }
+}
