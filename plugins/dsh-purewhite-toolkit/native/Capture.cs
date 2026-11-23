@@ -16,6 +16,8 @@
 //   --format png|jpeg
 //   --cursor 0|1            是否画上鼠标指针（仅整屏/显示器/区域）
 //   --restore 0|1           目标窗口最小化时是否临时恢复后截图（默认 0）
+//   --front 0|1             把目标窗口切到前台再截（最小化的先恢复），截完把前台还给原来的窗口（默认 0）
+//   --front-timeout <ms>    仅 --front 1：等窗口画出首帧的最长时间，默认 700
 //
 // 兼容 C# 5（.NET Framework 自带的 csc 编译器），不用字符串插值和空条件运算符。
 
@@ -33,6 +35,15 @@ class Capture
     const int PW_RENDERFULLCONTENT = 2;
     const int SW_MINIMIZE = 6;
     const int SW_SHOWNOACTIVATE = 4;
+    const int SW_RESTORE = 9;
+    const int GWL_EXSTYLE = -20;
+    const int WS_EX_TOPMOST = 0x00000008;
+    const uint GA_ROOT = 2;
+    const uint SWP_NOSIZE = 0x0001;
+    const uint SWP_NOMOVE = 0x0002;
+    const uint SWP_NOACTIVATE = 0x0010;
+    const byte VK_MENU = 0x12;
+    const uint KEYEVENTF_KEYUP = 0x0002;
     const int CURSOR_SHOWING = 1;
     const uint DI_NORMAL = 3;
     const uint SRCCOPY = 0x00CC0020;
@@ -42,6 +53,17 @@ class Capture
 
     [StructLayout(LayoutKind.Sequential)]
     struct POINT { public int X; public int Y; }
+
+    [StructLayout(LayoutKind.Sequential)]
+    struct MSG
+    {
+        public IntPtr hwnd;
+        public uint message;
+        public IntPtr wParam;
+        public IntPtr lParam;
+        public uint time;
+        public POINT pt;
+    }
 
     [StructLayout(LayoutKind.Sequential)]
     struct WINDOWPLACEMENT
@@ -95,12 +117,34 @@ class Capture
     [DllImport("gdi32.dll")] static extern bool BitBlt(IntPtr hdcDest, int x, int y, int w, int h, IntPtr hdcSrc, int sx, int sy, uint rop);
     [DllImport("user32.dll")] static extern IntPtr GetDC(IntPtr hWnd);
     [DllImport("user32.dll")] static extern int ReleaseDC(IntPtr hWnd, IntPtr hDC);
+    [DllImport("user32.dll")] static extern IntPtr GetForegroundWindow();
+    [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr hWnd, IntPtr processId);
+    [DllImport("kernel32.dll")] static extern uint GetCurrentThreadId();
+    [DllImport("user32.dll")] static extern bool AttachThreadInput(uint idAttach, uint idAttachTo, bool fAttach);
+    [DllImport("user32.dll")] static extern bool SetForegroundWindow(IntPtr hWnd);
+    [DllImport("user32.dll")] static extern bool BringWindowToTop(IntPtr hWnd);
+    [DllImport("user32.dll")] static extern void SwitchToThisWindow(IntPtr hWnd, bool fUnknown);
+    [DllImport("user32.dll")] static extern bool IsWindow(IntPtr hWnd);
+    [DllImport("user32.dll")] static extern IntPtr GetAncestor(IntPtr hWnd, uint gaFlags);
+    [DllImport("user32.dll")] static extern IntPtr WindowFromPoint(POINT point);
+    [DllImport("user32.dll")] static extern int GetWindowLong(IntPtr hWnd, int index);
+    [DllImport("user32.dll")] static extern bool SetWindowPos(IntPtr hWnd, IntPtr hWndInsertAfter, int X, int Y, int cx, int cy, uint uFlags);
+    [DllImport("user32.dll")] static extern bool PeekMessage(out MSG lpMsg, IntPtr hWnd, uint wMsgFilterMin, uint wMsgFilterMax, uint wRemoveMsg);
+    [DllImport("user32.dll")] static extern void keybd_event(byte bVk, byte bScan, uint dwFlags, IntPtr dwExtraInfo);
+    [DllImport("dwmapi.dll")] static extern int DwmFlush();
 
     static int Main(string[] args)
     {
         try
         {
             SetProcessDPIAware();
+            // 前台切换用 AttachThreadInput；调用线程必须先有消息队列，PeekMessage 会顺手建一个。
+            try
+            {
+                MSG ignored;
+                PeekMessage(out ignored, IntPtr.Zero, 0, 0, 0);
+            }
+            catch { }
             // Node 侧按 UTF-8 读取 stdout；窗口标题与路径可能含中文，必须显式设置。
             try { Console.OutputEncoding = new UTF8Encoding(false); }
             catch { }
@@ -121,6 +165,9 @@ class Capture
             long hwndUsed = 0;
             bool dpiAdjusted = false;
             bool wasIconic = false;
+            bool frontRequested = false;
+            bool foregrounded = false;
+            bool focusRestored = false;
 
             if (mode == "screen")
             {
@@ -177,16 +224,22 @@ class Capture
                     hwnd = chosen.Handle;
                 }
 
-                if (!IsWindowVisible(hwnd))
+                IntPtr rootHwnd = GetAncestor(hwnd, GA_ROOT);
+                if (rootHwnd == IntPtr.Zero) rootHwnd = hwnd;
+
+                if (!IsWindowVisible(rootHwnd))
                 {
                     Console.WriteLine(Fail("WindowNotVisible", "window " + hwnd.ToInt64() + " is not visible"));
                     return 0;
                 }
 
-                wasIconic = IsIconic(hwnd);
-                if (wasIconic && !GetBool(opt, "restore", false))
+                bool wantFront = GetBool(opt, "front", false);
+                bool wantRestore = GetBool(opt, "restore", false) || wantFront;
+                frontRequested = wantFront;
+                wasIconic = IsIconic(rootHwnd);
+                if (wasIconic && !wantRestore)
                 {
-                    Console.WriteLine(Fail("WindowMinimized", "window " + hwnd.ToInt64() + " is minimized; pass restore=true to allow a brief un-minimize"));
+                    Console.WriteLine(Fail("WindowMinimized", "window " + hwnd.ToInt64() + " is minimized; pass restore=true (brief un-minimize) or bringToFront=true (take the foreground, then hand it back)"));
                     return 0;
                 }
 
@@ -201,8 +254,54 @@ class Capture
                     return 0;
                 }
 
+                IntPtr previousForeground = IntPtr.Zero;
+                bool foregroundTaken = false;
+
+                if (wantFront)
+                {
+                    previousForeground = GetForegroundWindow();
+                    if (previousForeground == rootHwnd) previousForeground = IntPtr.Zero;
+                    if (wasIconic)
+                    {
+                        ShowWindow(rootHwnd, SW_RESTORE);
+                        warnings.Add("WindowRestoredTemporarily");
+                    }
+                    if (GetForegroundWindow() != rootHwnd && !BringToForeground(rootHwnd, false))
+                    {
+                        warnings.Add("ForegroundDenied");
+                    }
+                    foregroundTaken = GetForegroundWindow() == rootHwnd;
+                    if (foregroundTaken && (GetWindowLong(rootHwnd, GWL_EXSTYLE) & WS_EX_TOPMOST) != 0)
+                    {
+                        warnings.Add("TopmostWindowStaysOnTop");
+                    }
+                    // 恢复后的真实位置可能不是“最小化前的还原位置”（例如原来最大化）。
+                    GetWindowRect(hwnd, out rect);
+                }
+                else if (wasIconic)
+                {
+                    ShowWindow(rootHwnd, SW_SHOWNOACTIVATE);
+                    Thread.Sleep(350);
+                    warnings.Add("WindowRestoredTemporarily");
+                    GetWindowRect(hwnd, out rect);
+                }
+
                 int targetW = rect.Right - rect.Left;
                 int targetH = rect.Bottom - rect.Top;
+                if (targetW <= 0 || targetH <= 0)
+                {
+                    if (wantFront)
+                    {
+                        if (wasIconic) ShowWindow(rootHwnd, SW_MINIMIZE);
+                        if (previousForeground != IntPtr.Zero && IsWindow(previousForeground)) BringToForeground(previousForeground, true);
+                    }
+                    else if (wasIconic)
+                    {
+                        ShowWindow(rootHwnd, SW_MINIMIZE);
+                    }
+                    Console.WriteLine(Fail("WindowRectEmpty", "window " + hwnd.ToInt64() + " has an empty rectangle after restore"));
+                    return 0;
+                }
                 if (IsDpiUnaware(hwnd))
                 {
                     uint dpi = GetDpiForWindow(hwnd);
@@ -215,22 +314,29 @@ class Capture
                     }
                 }
 
-                if (wasIconic)
-                {
-                    ShowWindow(hwnd, SW_SHOWNOACTIVATE);
-                    Thread.Sleep(350);
-                    warnings.Add("WindowRestoredTemporarily");
-                }
-
                 try
                 {
-                    bmp = new Bitmap(targetW, targetH);
-                    using (Graphics g = Graphics.FromImage(bmp))
+                    if (wantFront)
                     {
-                        IntPtr dc = g.GetHdc();
-                        bool ok = PrintWindow(hwnd, dc, PW_RENDERFULLCONTENT);
-                        g.ReleaseHdc(dc);
-                        if (!ok) warnings.Add("PrintWindowReturnedFalse");
+                        // 恢复/切前台后给窗口一点时间画首帧，避免截到恢复动画的中间态。
+                        Thread.Sleep(120);
+                        int timeout = GetInt(opt, "front-timeout", 700);
+                        bool printed;
+                        double pollMean;
+                        double pollUniform;
+                        bmp = CaptureWindowWaitingForPaint(hwnd, targetW, targetH, timeout, out printed, out pollMean, out pollUniform);
+                        if (!printed) warnings.Add("PrintWindowReturnedFalse");
+                    }
+                    else
+                    {
+                        bmp = new Bitmap(targetW, targetH);
+                        using (Graphics g = Graphics.FromImage(bmp))
+                        {
+                            IntPtr dc = g.GetHdc();
+                            bool ok = PrintWindow(hwnd, dc, PW_RENDERFULLCONTENT);
+                            g.ReleaseHdc(dc);
+                            if (!ok) warnings.Add("PrintWindowReturnedFalse");
+                        }
                     }
 
                     double mean;
@@ -238,28 +344,60 @@ class Capture
                     Analyze(bmp, out mean, out uniform);
                     if (uniform > 0.995)
                     {
-                        // 有些窗口（尤其 GPU 合成）PrintWindow 拿到空表面；窗口此刻可见的话改用屏幕拷贝兜底。
-                        Bitmap fallback = CopyFromScreen(rect);
-                        double fbMean;
-                        double fbUniform;
-                        Analyze(fallback, out fbMean, out fbUniform);
-                        if (fbUniform < uniform)
+                        // 有些窗口（尤其 GPU 合成）PrintWindow 拿到空表面；只有目标确实盖在最上层时才用屏幕拷贝，
+                        // 否则会静默截到压在上面的别的窗口。
+                        if (TargetOnTopAt(rootHwnd, rect))
                         {
-                            bmp.Dispose();
-                            bmp = fallback;
-                            warnings.Add("ScreenFallbackUsed");
+                            Bitmap fallback = CopyFromScreen(rect);
+                            double fbMean;
+                            double fbUniform;
+                            Analyze(fallback, out fbMean, out fbUniform);
+                            if (fbUniform < uniform)
+                            {
+                                bmp.Dispose();
+                                bmp = fallback;
+                                warnings.Add("ScreenFallbackUsed");
+                            }
+                            else
+                            {
+                                fallback.Dispose();
+                            }
                         }
                         else
                         {
-                            fallback.Dispose();
+                            warnings.Add("ScreenFallbackSkippedOccluded");
                         }
                     }
                 }
                 finally
                 {
-                    if (wasIconic) ShowWindow(hwnd, SW_MINIMIZE);
+                    if (wantFront)
+                    {
+                        // 先把焦点还给原来的窗口（此时前台还是目标窗口，Alt 解锁事件只会落到目标上），再最小化目标。
+                        if (!foregroundTaken || previousForeground == IntPtr.Zero)
+                        {
+                            focusRestored = true;
+                        }
+                        else if (IsWindow(previousForeground))
+                        {
+                            focusRestored = BringToForeground(previousForeground, true);
+                            if (!focusRestored) warnings.Add("ForegroundRestoreFailed");
+                        }
+                        else
+                        {
+                            // 原来的前台窗口已经关了，没有可还的焦点。
+                            focusRestored = true;
+                            warnings.Add("ForegroundRestoreTargetGone");
+                        }
+                        if (wasIconic) ShowWindow(rootHwnd, SW_MINIMIZE);
+                    }
+                    else if (wasIconic)
+                    {
+                        ShowWindow(rootHwnd, SW_MINIMIZE);
+                    }
                 }
 
+                foregrounded = foregroundTaken;
                 bounds = rect;
             }
             else if (mode == "region")
@@ -344,8 +482,13 @@ class Capture
                   .Append(",\"title\":").Append(J(winTitle))
                   .Append(",\"class\":").Append(J(winClass))
                   .Append(",\"wasMinimized\":").Append(wasIconic ? "true" : "false")
-                  .Append(",\"dpiAdjusted\":").Append(dpiAdjusted ? "true" : "false")
-                  .Append("}");
+                  .Append(",\"dpiAdjusted\":").Append(dpiAdjusted ? "true" : "false");
+                if (frontRequested)
+                {
+                    sb.Append(",\"foregrounded\":").Append(foregrounded ? "true" : "false")
+                      .Append(",\"focusRestored\":").Append(focusRestored ? "true" : "false");
+                }
+                sb.Append("}");
             }
             sb.Append(",\"warnings\":[");
             for (int i = 0; i < warnings.Count; i++)
@@ -653,6 +796,120 @@ class Capture
         StringBuilder sb = new StringBuilder(256);
         GetClassNameW(hwnd, sb, sb.Capacity);
         return sb.ToString();
+    }
+
+    // ---------- 前台切换 ----------
+
+    /// <summary>
+    /// 把窗口切到前台。先用 AttachThreadInput 挂到当前前台线程上绕过前台锁；
+    /// 不行再试 SwitchToThisWindow，最后用 topmost 抖动兜底。
+    /// allowInputUnlock=true 时再加最后一招：喂一次 Alt 键事件解开前台锁（只用于把焦点还给用户，事件落在
+    /// 当前前台窗口上，不会轮到别的程序）。
+    /// </summary>
+    static bool BringToForeground(IntPtr hwnd, bool allowInputUnlock)
+    {
+        if (hwnd == IntPtr.Zero) return false;
+        if (GetForegroundWindow() == hwnd) return true;
+        if (!IsWindow(hwnd)) return false;
+
+        bool wasTopmost = (GetWindowLong(hwnd, GWL_EXSTYLE) & WS_EX_TOPMOST) != 0;
+        IntPtr fg = GetForegroundWindow();
+        uint fgThread = fg == IntPtr.Zero ? 0 : GetWindowThreadProcessId(fg, IntPtr.Zero);
+        uint thisThread = GetCurrentThreadId();
+        bool attached = false;
+        if (fgThread != 0 && fgThread != thisThread)
+        {
+            attached = AttachThreadInput(thisThread, fgThread, true);
+        }
+
+        try
+        {
+            SetForegroundWindow(hwnd);
+            BringWindowToTop(hwnd);
+            if (GetForegroundWindow() != hwnd)
+            {
+                SwitchToThisWindow(hwnd, true);
+            }
+            if (GetForegroundWindow() != hwnd)
+            {
+                SetWindowPos(hwnd, new IntPtr(-1), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+                SetForegroundWindow(hwnd);
+                SetWindowPos(hwnd, new IntPtr(wasTopmost ? -1 : -2), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+            }
+            if (allowInputUnlock && GetForegroundWindow() != hwnd)
+            {
+                // Windows 的前台锁只允许“当前前台进程/刚收到输入的进程”切前台；
+                // 模拟一次 Alt 按键让系统认为有输入，随后 SetForegroundWindow 才会生效。
+                keybd_event(VK_MENU, 0, 0, IntPtr.Zero);
+                keybd_event(VK_MENU, 0, KEYEVENTF_KEYUP, IntPtr.Zero);
+                Thread.Sleep(40);
+                SetForegroundWindow(hwnd);
+                BringWindowToTop(hwnd);
+            }
+        }
+        finally
+        {
+            if (attached) AttachThreadInput(thisThread, fgThread, false);
+        }
+
+        return GetForegroundWindow() == hwnd;
+    }
+
+    /// <summary>
+    /// 目标窗口是否真的盖在矩形最上层（用于决定能不能用屏幕拷贝兜底）。
+    /// 取中心与四条边的中点，过半命中目标窗口根句柄才算在顶层。
+    /// </summary>
+    static bool TargetOnTopAt(IntPtr rootHwnd, RECT rect)
+    {
+        Rectangle vs = System.Windows.Forms.SystemInformation.VirtualScreen;
+        int midX = rect.Left + (rect.Right - rect.Left) / 2;
+        int midY = rect.Top + (rect.Bottom - rect.Top) / 2;
+        int[] xs = new int[] { midX, rect.Left + 10, rect.Right - 10, midX, midX };
+        int[] ys = new int[] { midY, midY, midY, rect.Top + 10, rect.Bottom - 10 };
+        int hits = 0;
+        int checkedPoints = 0;
+        for (int i = 0; i < xs.Length; i++)
+        {
+            if (xs[i] < vs.Left || xs[i] >= vs.Right || ys[i] < vs.Top || ys[i] >= vs.Bottom) continue;
+            checkedPoints++;
+            POINT p;
+            p.X = xs[i];
+            p.Y = ys[i];
+            IntPtr hit = WindowFromPoint(p);
+            if (hit == IntPtr.Zero) continue;
+            if (GetAncestor(hit, GA_ROOT) == rootHwnd) hits++;
+        }
+        if (checkedPoints == 0) return false;
+        return hits * 2 >= checkedPoints;
+    }
+
+    /// <summary>
+    /// 一遍遍 PrintWindow，直到拿到非纯色内容、PrintWindow 本身失败或超时。
+    /// 返回最后一张位图（调用方负责 Dispose）；典型 GDI 窗口一两轮就返回。
+    /// </summary>
+    static Bitmap CaptureWindowWaitingForPaint(IntPtr hwnd, int w, int h, int timeoutMs, out bool printWindowOk, out double mean, out double uniform)
+    {
+        printWindowOk = false;
+        mean = 0;
+        uniform = 1;
+        Bitmap current = new Bitmap(w, h);
+        long start = Environment.TickCount;
+        while (true)
+        {
+            using (Graphics g = Graphics.FromImage(current))
+            {
+                IntPtr dc = g.GetHdc();
+                printWindowOk = PrintWindow(hwnd, dc, PW_RENDERFULLCONTENT);
+                g.ReleaseHdc(dc);
+            }
+            Analyze(current, out mean, out uniform);
+            if (uniform < 0.995) break;
+            if (!printWindowOk) break;
+            if (timeoutMs <= 0 || Environment.TickCount - start >= timeoutMs) break;
+            try { DwmFlush(); } catch { }
+            Thread.Sleep(50);
+        }
+        return current;
     }
 
     static List<RECT> EnumerateMonitors()

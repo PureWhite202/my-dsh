@@ -12,6 +12,7 @@
 | `window` | string | — | `target=window` 时用：窗口标题子串，不区分大小写（macOS 标题不匹配时再匹配进程名） |
 | `hwnd` | integer | — | 精确窗口编号：Windows 为 HWND，macOS 为 CGWindowID；优先级高于 `window` |
 | `restore` | boolean | `false` | 目标窗口最小化时是否临时恢复后截图（仅 Windows；macOS 不支持，会尝试直接捕获并给警告） |
+| `bringToFront` | boolean | `false` | `target=window` 时把窗口切到前台再截（最小化的先恢复），截完把前台还给原来的窗口；必要时会模拟一次 Alt 按键解开前台锁。会短暂抢焦点（约 0.2–1 秒），不支持 macOS |
 | `region` | `{x,y,width,height}` | — | `target=region` 时用；Windows 为虚拟桌面物理像素，macOS 为点（原点在主屏左上角） |
 | `monitor` | integer | `0` | 显示器序号（1 起）；0 = 所有屏幕合成 |
 | `scale` | number | — | 0.1–1 缩放，省 token |
@@ -36,7 +37,7 @@
 | code | 含义 |
 |---|---|
 | `WindowNotFound` | 标题/进程名/编号没匹配到窗口，`message` 里附可见窗口列表 |
-| `WindowMinimized` | 目标窗口最小化且 `restore=false`（macOS 不支持自动恢复） |
+| `WindowMinimized` | 目标窗口最小化且 `restore=false` / `bringToFront=false`（macOS 不支持自动恢复） |
 | `WindowNotVisible` | 窗口存在但不可见（Windows） |
 | `BLANK_CAPTURE` | 截到纯色画面（锁屏、UAC 弹窗、GPU 合成空表面、没给屏幕录制权限） |
 | `RegionOutsideScreen` | 区域与屏幕不相交 |
@@ -74,13 +75,73 @@
 - 测试：`node test/skills.test.mjs`（6 个场景：手动触发、默认策略、布尔写法、坏写法抛错、注册透传、`skills: false`）。
 - 关掉：配置项 `skills: false`（同时关掉所有内置技能）。
 
-## 提示词注入：证据优先 / 写作规范（2026-11-17 新增）
+## 懒加载技能（hidden 模式，2026-11-23 新增）
 
-把原本写在 `~/.dsh/AGENTS.md` 里的两块长期规则搬进本插件，由 `policies.js` 在组装系统提示词时注入。AGENTS.md 里不再保留这两段，也没有留指针。
+给「装了一堆技能但不想让模型看见」这件事一个出口：目录里的技能**不注册**进 `ctx.skills`，模型技能目录、`/` 菜单、`skills/list` 全都没有它们；只有你在输入框里打出 `/名字` 并发送，插件才会当场读盘、把正文注入本轮。
+
+### 目录约定
+
+默认 `$DSH_HOME/lazy-skills`（没有 `DSH_HOME` 时 `~/.dsh/lazy-skills`）：
+
+```
+~/.dsh/lazy-skills/
+  weekly-plan/
+    SKILL.md
+  blackboard/
+    SKILL.md
+    scripts/...
+```
+
+- 只认一级子目录里的 `SKILL.md`（平铺的 `.md` 不认）；
+- 名字取 frontmatter 的 `name`，没写就用目录名；必须是 kebab-case（`^[a-z0-9]+(?:-[a-z0-9]+)*$`）；
+- `description` 可选，只用于面板显示；正文照常写 Markdown。
+
+### 触发
+
+在输入框里输入 `/weekly-plan` 并发送即可。规则与 DSH 原生技能手势一致：
+
+- `/名字` 要在行首或空格之后，**后面跟空格或行尾**；`/weekly-plan。`（紧跟中文标点）不会触发；
+- 路径 `/usr/bin`、分数 `5/8` 不会误触发；
+- 名字撞上宿主命令（`plan`、`goal`、`compact` 这类）时，客户端先按命令处理，插件不介入——技能名避开它们。
+
+注入体与原生技能完全同形（`<skill_content>` + `<skill_resources>` 里的 `Base directory for this skill: …`），模型按普通技能正文对待；相对路径按技能目录解析，脚本和资源照常可用。
+
+### 热加载
+
+每次触发都重新读 `SKILL.md`：改完文件，下一条 `/名字` 就是新内容，不需要重载插件、不需要刷新页面、不需要重新注册。
+
+### 命令 `/lazy-skill`
+
+| 子命令 | 说明 |
+|---|---|
+| `/lazy-skill list` | 列目录内容（首行 `lazy-skills/1 <目录>`，其后 `- 名字 :: 描述 :: 文件`；坏条目是 `- !目录名 :: 原因 :: 文件`） |
+| `/lazy-skill open` | 用系统文件管理器打开目录（不存在就先创建） |
+
+### 侧边栏入口
+
+左侧栏「懒加载技能」打开面板：目录路径、技能列表、`/名字` 复制、打开目录、刷新。面板数据走 `/lazy-skill list`，动作走宿主命令通道（`ctx.remote.commands.execute`），没有另造 RPC 命名空间；没打开会话时面板只显示提示，因为命令要借当前会话执行。
+
+### 配置（`cordis.patch.yml` 里 `lazy-skills` 行的 `config`）
+
+| 键 | 默认 | 说明 |
+|---|---|---|
+| `enabled` | `true` | 关掉后不挂监听、不注册命令，目录里的技能完全不起作用 |
+| `dir` | `$DSH_HOME/lazy-skills` | 懒加载目录；支持 `~/` 前缀，相对路径按插件目录解析 |
+
+### 限制
+
+- 与同名宿主技能冲突时插件让路（宿主会自己注入），同一个名字不会注入两次；
+- 面板每次刷新会在会话日志里留一条 `command/run` + `command/done`（log-only，不进模型上下文、不在对话里显示）；
+- 子代理的消息也会被扫描（和宿主原生手势一致）：父代理把 `/名字` 原样带进子任务时，子代理同样会注入；
+- frontmatter 只解析简单子集：顶格 `key: value`、引号标量、`|` / `>` 块标量。不支持行尾 `#` 注释，闭合的 `---` 必须顶格、不能带尾随空格；不满足的文件会在面板里显示成坏条目并给出原因（`名字不合法` / `无法解析 frontmatter`），输入 `/名字` 时静默跳过。
+
+## 提示词注入：写作规范（2026-11-17 新增；证据优先已于 2026-11-20 移回 AGENTS.md）
+
+「写作规范」由 `policies.js` 在组装系统提示词时注入。「证据优先，减少幻觉」原本也在本插件里，2026-11-20 按用户要求移回全局指令 `~/.dsh/AGENTS.md`；插件里的正文仍保留，只有把 `evidence` 改成 `true` 才会再次注入。
 
 | 节名 | 正文文件 | 默认 order | 开关 |
 |---|---|---|---|
-| `policy:evidence-first` | `prompts/evidence-first.md` | 100 | `evidence` |
+| `policy:evidence-first` | `prompts/evidence-first.md` | 100 | `evidence`（默认 `false`，已移回 AGENTS.md） |
 | `policy:writing-style` | `prompts/writing-style.md` | 200 | `writing` |
 
 - 用 `ctx.systemPrompt.section()`（系统提示词正文），不是 `.context()`（每轮运行时上下文快照）。这两块是不变指令，进正文才吃前缀缓存，也不会每轮多一条消息。
@@ -93,7 +154,7 @@
 
 | 键 | 默认 | 说明 |
 |---|---|---|
-| `evidence` | `true` | 是否注入「证据优先，减少幻觉」 |
+| `evidence` | `false` | 是否注入「证据优先，减少幻觉」（已移回 `~/.dsh/AGENTS.md`，默认关闭） |
 | `writing` | `true` | 是否注入「写作规范（Humanizer-zh 分类版）」 |
 | `evidenceOrder` / `writingOrder` | `100` / `200` | 两节在系统提示词里的排序值 |
 | `dir` | 插件目录下 `prompts` | 正文目录，相对路径按插件目录解析 |
@@ -179,6 +240,8 @@ node test/readonly-guard.test.mjs  # 只读守卫单测：钉住/幂等/非首�
 node test/agent-mode-guard.test.mjs # 智能体模式守卫单测：任务板首轮开启/幂等/子代理/提示词/工具拦截（11 个场景）
 node test/skills-register.test.mjs  # 技能注册：skills/ 自动发现、source=bundled、每个技能都能解析
 node test/skills.test.mjs           # 技能调用策略：手动触发、默认值、布尔写法、注册透传（6 个场景）
+node test/lazy-skills.test.mjs      # 懒加载技能：frontmatter、目录扫描、手势、注入、命令协议（28 个场景）
+node test/client-module.test.mjs    # 客户端模块：__ModuleLoader__ 注册、侧边栏行/面板注册、命令通道分支（8 个场景）
 ```
 
 macOS 不需要构建步骤（系统自带 `screencapture` / `sips` / `osascript`），直接 `node test/smoke.mjs`。
@@ -191,6 +254,8 @@ macOS 不需要构建步骤（系统自带 `screencapture` / `sips` / `osascript
 - **为什么截图先写 `build/.scratch` 再复制**：该 exe 位于工作区内时，Windows 侧只允许它写工作区内的路径（实测 D:\tmp、%TEMP% 都会返回 GDI+ 一般性错误）。所以 helper 只写自己目录下的临时文件，最终落盘由宿主机进程用 Node `fs` 完成。这样即使保存失败，图片仍能通过附件返回。
 - **图片通路**：`ctx.attachments.saveImage()` 落成附件引用，`render` 返回 `[{type:'text'},{type:'image',attachment}]`，与官方 `read_image` 一致（`@deepseek-ai/dsh-tool-fs` 的 `imageReadContent`）。附件服务不可用时自动降级为只给路径。
 - **窗口截图**：`PrintWindow` + `PW_RENDERFULLCONTENT`。被遮挡、非前台、比屏幕还大的窗口都能截；最小化窗口拿不到内容（DWM 不渲染），`restore=true` 时用 `SW_SHOWNOACTIVATE` 临时显示 → 截图 → 再最小化，全程不抢焦点，窗口会可见约 0.4 秒。
+- **`bringToFront`（2026-11-18 新增）**：先把目标窗口切到前台（最小化的先 `SW_RESTORE`），用 `AttachThreadInput` 绕过前台锁、必要时 `SwitchToThisWindow` / topmost 抖动兜底；截完按原样交还——先把焦点还给原前台窗口（这一步失败时最后会模拟一次 Alt 按键解开前台锁，实测是唯一稳定生效的办法），再把原来最小化的窗口重新最小化。这样 GPU 合成窗口（`PrintWindow` 拿不到内容的）也能靠屏幕拷贝拿到正确画面，因为窗口此刻确实在最上层。会短暂抢焦点（实测约 0.4 秒），`ForegroundDenied` / `ForegroundRestoreFailed` 分别表示“切前台被拒”和“焦点还不回去”。
+- **屏幕兜底加遮挡校验**：只有当目标窗口真的盖住截图区域（中心 + 四条边中点用 `WindowFromPoint`/`GetAncestor(GA_ROOT)` 过半命中）时才用屏幕拷贝，否则记 `ScreenFallbackSkippedOccluded`，不再静默截到压在上面的别的窗口。
 - **DPI**：目标窗口是 DPI 不感知的老程序时，按它的 DPI 缩放级别修正位图尺寸，避免右下角出现大片留白。
 
 ## macOS 实现（2026-11-10 新增）
@@ -210,6 +275,10 @@ macOS 不需要构建步骤（系统自带 `screencapture` / `sips` / `osascript
 - 硬件加速视频、全屏独占游戏、DRM 保护内容、部分 UWP 应用可能截到黑图。
 - 锁屏、UAC 提权弹窗期间截不到真实桌面。
 - 跨虚拟桌面（Windows 多桌面）的窗口行为未验证。
+- `bringToFront` 依赖系统前台锁规则，可能被拒绝（`ForegroundDenied`）；目标窗口是 always-on-top 时会留在最上层（`TopmostWindowStaysOnTop`），没法真正“退回后台”。
+- `bringToFront` 会短暂抢焦点，别在用户打字、全屏游戏或演示时调用；它只保证“截完把前台还给原来的窗口”，不保证窗口的 z-order 完全复原。
+- 屏幕兜底只在目标窗口确实盖在截图区域最上层时生效；被别的窗口遮住时给纯色图并带 `ScreenFallbackSkippedOccluded` 警告（宿主侧可能归类成 `BLANK_CAPTURE`）。
+- 恢复/切前台后如果应用自己不重绘（例如部分 WinForms 程序用缓存位图恢复），等首帧轮询也等不到内容，仍可能截到白屏。
 
 ## 安装
 
@@ -225,6 +294,19 @@ profile 里按普通 bundle 安装（`link:` 指向本目录），宿主会读 `
 ```
 
 安装后新开会话，模型工具列表里应出现 `screenshot`。
+
+## 验证记录（2026-11-23，懒加载技能 hidden 模式）
+
+- `node test/lazy-skills.test.mjs`：28/28 通过 —— frontmatter 解析、目录不存在返回空、坏条目分类（缺 SKILL.md / 无法解析 / 名字不合法 / 正文为空）、按 frontmatter name 反查、渲染格式逐字对齐宿主、`& " < >` 转义、手势（去重与顺序、`/usr/bin`、`5/8`、紧跟标点不匹配）、注入消息形状、pre-step（命中 / 未命中 / reject / 注册表让路 / 坏技能隔离 / 服务抛错时照常注入 / 热加载 / 大正文告警 / `enabled:false`）、命令协议、`open` 走注入的 spawn。
+- `node test/client-module.test.mjs`：8/8 通过 —— 用假的 `window.__ModuleLoader__` 加载浏览器模块，`apply` 注册会话头部徽标、`sidebar.panellist` 行（id `lazy-skills`、order 40）与 `main` 面板（key `lazy-skills`），图标与面板在加载态能渲染；`runHostCommand` 的四个分支（无通道 / 无会话 / 先拿会话引用再发 / 引用拉不起来退回直发 / 引用超时直接报错）与 `parseListing` 的空描述、含 ` :: ` 描述、坏条目。
+- `node --check lazy-skills.js`、`node --check client.js`：通过。
+- 包导出：`createRequire(profile 目录).resolve('dsh-purewhite-toolkit/lazy-skills')` 命中 `lazy-skills.js`；导入后 `apply` 挂上 1 个 `agent/pre-step` 监听、注册 1 个 `lazy-skill` 命令，空目录 `list` 返回协议首行。
+- `cordis.patch.yml`：用宿主自带的 js-yaml（补 `!!js` 自定义标签）解析通过，3 个 insert 块，第一个含 `purewhite-toolkit` 与 `lazy-skills` 两行。
+- 源码核对：`dsh-client-ui-input-trigger` 的 `adjudicate()` 对没有 source 认领的行返回 `undefined`（走默认提交），`dsh-client-ui-commands` 的 `matchEnter()` 对未知命令名返回 `undefined` —— 所以未知 `/名字` 会作为普通 prompt 发给模型，这是方案成立的前提。
+- 回归：`skills-register`、`skills`(6)、`lazy-skills`(28)、`client-module`(8)、`policies`(11)、`readonly-guard`(13)、`agent-mode-guard`(11)、`smoke` 全部 exit 0（`smoke` 的文件名是 `test/smoke.mjs`，不是 `.test.mjs`）。
+- 2026-11-23 追加：面板改成 `sessions.using` 先拿会话引用再发命令（面板不是会话视图，切过来之后对话视图已卸载），并加 12s / 6s 超时与 `remote= / session= / using=` 诊断；`boot`（还没发起）与 `loading`（已发起在等）分开显示。宿主侧确认 `include:lazy-skills` 已挂载且 `fiberPhase=active`。
+- 2026-11-23 追加：`ctx.remote.commands` 是 cordis 的嵌套服务，不声明 `inject: ['remote.commands']` 直接点属性会被拒绝（`cannot get property "remote.commands" without inject`）。客户端模块的 inject 已补上，取通道时优先 `ctx.get('remote.commands')`，退一步才走 `ctx.remote.commands`。
+- 未验证：重载插件并刷新页面之后的实机行为（侧边栏入口是否出现、面板能否取到目录、输入 `/名字` 是否真的注入）。
 
 ## 验证记录（2026-11-09，本机 Windows 11 / DSH 0.2.2-rc.1）
 
@@ -258,3 +340,14 @@ profile 里按普通 bundle 安装（`link:` 指向本目录），宿主会读 `
 - `npm pack --dry-run`：28 个文件，包含 `skills/create-in-purewhite/SKILL.md`，新技能随包发布。
 - 基线对照：在普通项目里不调用本技能、直接要 `weekly-plan` 技能时，子代理把文件写进了该项目 `.dsh/skills/`；带 `/create-in-purewhite` 注入后，子代理把同类技能写进了工具集 `skills/`，普通项目目录保持不变。
 - 未验证：当前宿主进程尚未重载插件，`/create-in-purewhite` 还没出现在 `/` 菜单与真实注入流程里。需要在插件管理器里把 `dsh-purewhite-toolkit` 关一次再开（或重启 DSH）后，在新会话里确认：模型技能目录不出现该技能、输入 `/create-in-purewhite` 能注入、`skill` 工具加载它报 `not available for model invocation`。
+
+## 验证记录（2026-11-18，bringToFront）
+
+- 探针：`.scratch/front-feature/FrontProbe.exe`（原生 Win32 窗口，自绘渐变色块，启动后不抢焦点显示、900ms 自己最小化）+ `StateProbe.exe`（读 `GetForegroundWindow` / `IsIconic`）+ `FgDebug.exe`（8 种前台切换策略对照）。
+- 前台切换策略对照（Win11 26H1 / build 28000）：`AttachThreadInput` + `SetForegroundWindow`、`SwitchToThisWindow`、topmost 抖动、`AttachThreadInput` + `SwitchToThisWindow`、先抬 z 序再 `SetForegroundWindow` 全部失败；只有「模拟一次 Alt 键解开前台锁 + `SetForegroundWindow`」能把焦点还回去（`FgDebug.cs` 的 A–H 输出，F 成功）。
+- 最小化窗口：`--front 1` 439ms 完成；`foregrounded=true`、`focusRestored=true`，截图 840×630、101 色（有内容），窗口截完回到最小化，`GetForegroundWindow` 前后一致。
+- 可见但被压在后面的窗口：461ms；`foregrounded=true`、`focusRestored=true`，窗口保持打开，前台回到原来的窗口。
+- 工具层 `createScreenshotTool().execute({ target:'window', hwnd, bringToFront:true, save:false })`：`capture.foregrounded/focusRestored` 都为 true，渲染文本含 `restored-from-minimized, brought-to-front`，warnings 里没有 `ForegroundDenied` / `ForegroundRestoreFailed`。
+- `node scripts/build-helper.mjs --force`、`node test/smoke.mjs`（含新增的参数拼装断言）、其余 5 个测试文件全部通过。
+- 实现过程中修掉的问题：① 只做 `AttachThreadInput` 时可见窗口场景 `ForegroundRestoreFailed`（焦点留在目标窗口），对照实验后补了 Alt 解锁兜底；② 「先最小化、再还焦点」会让 Alt 解锁事件落到别的程序上，已改成「先还焦点、再最小化」。
+- 未验证：没有在真实第三方 GPU 应用（Chromium / UWP）上跑 `bringToFront`，测试窗口是原生 GDI 程序；这些应用的前台重绘时序可能更慢。

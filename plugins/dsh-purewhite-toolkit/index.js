@@ -50,7 +50,7 @@ const TOOL_DESCRIPTION = [
     : 'target=screen 截整屏（多屏会合成一张），target=window 截指定窗口，target=region 截指定矩形。',
   IS_MAC
     ? '窗口用 window 传标题子串（不区分大小写，匹配不到标题时再匹配进程名）或 hwnd 传 CGWindowID；窗口最小化时返回 WINDOW_MINIMIZED（macOS 不支持自动恢复），需要截请先手动恢复。'
-    : '窗口用 window 传标题子串（不区分大小写）或 hwnd 传句柄；窗口被最小化时默认返回 WINDOW_MINIMIZED，需要截就用 restore=true（窗口会短暂显示约 0.4 秒）。',
+    : '窗口用 window 传标题子串（不区分大小写）或 hwnd 传句柄；窗口被最小化时默认返回 WINDOW_MINIMIZED，需要截就用 restore=true（窗口会短暂显示约 0.4 秒）或 bringToFront=true（切到前台截完再把前台还回去，会短暂抢焦点）。',
   '默认保存到会话工作目录根，可用 outDir 指定目录、fileName 指定文件名；save=false 只返回图片不落盘。',
   '只读模式（read-only）会话下不会落盘，图片只作为内容块返回。',
   '截图内容会包含桌面上的敏感信息，调用前请确认用户知情。',
@@ -77,6 +77,12 @@ const PARAMETERS = {
     restore: {
       type: 'boolean',
       description: '目标窗口最小化时是否临时恢复后截图，默认 false。会短暂显示该窗口。',
+    },
+    bringToFront: {
+      type: 'boolean',
+      description: IS_MAC
+        ? 'macOS 不支持：传 true 会被忽略并给警告（窗口截图不依赖前台状态）。'
+        : 'target=window 时用：把窗口切到前台再截（最小化的会先恢复），截完把前台还给原来的窗口；必要时会模拟一次 Alt 按键解开 Windows 前台锁。会短暂抢焦点（约 0.2–1 秒），正在打字时不要用。',
     },
     region: {
       type: 'object',
@@ -159,6 +165,8 @@ const OUTPUT_SCHEMA = {
         title: { type: 'string' },
         hwnd: { type: 'integer' },
         wasMinimized: { type: 'boolean' },
+        foregrounded: { type: 'boolean' },
+        focusRestored: { type: 'boolean' },
         dpiAdjusted: { type: 'boolean' },
         bounds: {
           type: 'object',
@@ -367,6 +375,12 @@ export function createScreenshotTool(ctx, options) {
       const mediaType = format === 'jpeg' ? 'image/jpeg' : 'image/png'
 
       const warnings = []
+      if (args.bringToFront === true && target !== 'window') {
+        warnings.push('FRONT_IGNORED_NON_WINDOW: bringToFront 只对 target=window 生效')
+      }
+      if (args.bringToFront === true && IS_MAC) {
+        warnings.push('FRONT_UNSUPPORTED_ON_MAC: macOS 不处理 bringToFront，按普通窗口截图执行')
+      }
       let scratch
       try {
         mkdirSync(SCRATCH_DIR, { recursive: true })
@@ -449,7 +463,7 @@ export function createScreenshotTool(ctx, options) {
 
 // ---------- 执行 ----------
 
-function buildHelperArgs(args, target, format, outPath, options) {
+export function buildHelperArgs(args, target, format, outPath, options) {
   const argv = ['--mode', target, '--out', outPath, '--format', format]
 
   const scale = Number(args.scale)
@@ -465,6 +479,7 @@ function buildHelperArgs(args, target, format, outPath, options) {
     if (Number.isFinite(hwnd) && hwnd > 0) argv.push('--hwnd', String(Math.trunc(hwnd)))
     else if (typeof args.window === 'string') argv.push('--title', args.window)
     if (args.restore === true) argv.push('--restore', '1')
+    if (args.bringToFront === true) argv.push('--front', '1')
   }
   if (target === 'monitor') {
     const monitor = Number(args.monitor)
@@ -1078,6 +1093,7 @@ function renderValue(value) {
   if (capture.kind !== undefined) parts.push(`target=${capture.kind}`)
   if (capture.title !== undefined) parts.push(`window="${capture.title}"`)
   if (capture.wasMinimized === true) parts.push('restored-from-minimized')
+  if (capture.foregrounded === true) parts.push('brought-to-front')
   lines.push(parts.join(', '))
   lines.push('</content>')
   if (Array.isArray(value.warnings) && value.warnings.length > 0) {
@@ -1186,6 +1202,8 @@ function buildCaptureInfo(target, outcome) {
     if (outcome.window.title !== undefined) info.title = outcome.window.title
     if (outcome.window.hwnd !== undefined) info.hwnd = outcome.window.hwnd
     if (outcome.window.wasMinimized === true) info.wasMinimized = true
+    if (outcome.window.foregrounded === true) info.foregrounded = true
+    if (outcome.window.focusRestored === true) info.focusRestored = true
     if (outcome.window.dpiAdjusted === true) info.dpiAdjusted = true
   }
   if (outcome.bounds !== undefined) info.bounds = outcome.bounds

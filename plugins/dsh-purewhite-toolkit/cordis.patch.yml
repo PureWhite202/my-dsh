@@ -12,6 +12,13 @@
         #   backend: auto             # auto | helper | powershell（Windows）；macOS 恒走 screencapture
         #   cursor: false             # 是否把鼠标指针画进图里
         #   blankUniformity: 0.995    # 判定纯色（黑屏/锁屏）的阈值
+    # 懒加载技能：目录里的技能不进 DSH 技能目录，只在输入 /名字 时现读现注入。
+    # 目录默认 $DSH_HOME/lazy-skills（没有就是 ~/.dsh/lazy-skills）。
+    - id: lazy-skills
+      name: dsh-purewhite-toolkit/lazy-skills
+      config:
+        enabled: true
+        #   dir: ~/.dsh/lazy-skills   # 懒加载目录，支持 ~/ 前缀，相对路径按插件目录
 
 # 「只读模式」Agent 预设：插件清单与标准模式一致，选中后由 readonly-guard 在
 # 会话首轮把沙箱钉成 read-only、审批钉成 never。左下角权限下拉里的同名预设
@@ -240,11 +247,12 @@
       name: dsh-purewhite-toolkit/agent-mode-guard
       config:
         preset: agent-mode
-    # 提示词注入：把「证据优先，减少幻觉」与「写作规范（Humanizer-zh 分类版）」
-    # 两块长期规则放进系统提示词。正文在 prompts/*.md，改文案不用碰代码；
+    # 提示词注入：只注入「写作规范（Humanizer-zh 分类版）」。
+    # 「证据优先，减少幻觉」已搬到全局指令 ~/.dsh/AGENTS.md，这里关掉以免重复；
+    # 正文仍在 prompts/*.md，需要恢复注入时把 evidence 改回 true 即可。
     # 写作规范里的「来源」小节已按用户要求删除，不随注入带出去。
     - id: policies
       name: dsh-purewhite-toolkit/policies
       config:
-        evidence: true
+        evidence: false
         writing: true

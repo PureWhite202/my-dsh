@@ -7,7 +7,7 @@ import { mkdirSync, rmSync } from 'node:fs'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
-import { apply, createScreenshotTool } from '../index.js'
+import { apply, buildHelperArgs, createScreenshotTool } from '../index.js'
 import { analyzeBmp, classifyMacFailure, selectMacWindow } from '../index.js'
 
 const ROOT = fileURLToPath(new URL('..', import.meta.url))
@@ -71,6 +71,15 @@ async function main() {
   assert.equal(typeof tool.execute, 'function')
   assert.ok(tool.output && typeof tool.output.render === 'function')
   console.log('ok 注册:', tool.name)
+
+  // 1a-ter. bringToFront 参数与 helper 参数拼装（不真的切前台）
+  assert.equal(tool.parameters.properties.bringToFront?.type, 'boolean', '参数表应暴露 bringToFront')
+  const frontArgs = buildHelperArgs({ target: 'window', hwnd: 123, bringToFront: true }, 'window', 'png', 'x.png', {})
+  assert.ok(frontArgs.includes('--front'), 'bringToFront=true 应传给 helper --front')
+  assert.ok(frontArgs.includes('--hwnd') && frontArgs.includes('123'), '窗口选择参数应保留')
+  const plainArgs = buildHelperArgs({ target: 'window', hwnd: 123 }, 'window', 'png', 'x.png', {})
+  assert.ok(!plainArgs.includes('--front'), '不传 bringToFront 时不应带 --front')
+  console.log('ok bringToFront 参数拼装')
 
   // 1a-bis. 内置技能注册：DSH 的 skills.register 要求 source 是非空字符串。
   // 缺了会抛「loaded skill "x" source must be a string」，整轮启动被标成失败，
