@@ -65,12 +65,19 @@ async function main() {
 
   // 1. 注册
   apply(ctx, {})
-  assert.equal(registered.length, 1, 'apply 应该注册一个工具')
-  const tool = registered[0]
-  assert.equal(tool.name, 'screenshot')
+  assert.ok(registered.length >= 1, 'apply 应该注册工具')
+  const tool = registered.find((item) => item.name === 'screenshot')
+  assert.ok(tool, '应该注册 screenshot 工具')
   assert.equal(typeof tool.execute, 'function')
   assert.ok(tool.output && typeof tool.output.render === 'function')
   console.log('ok 注册:', tool.name)
+
+  // 1a. machine_env 与截图并列注册，默认名字是 machine_env
+  const envTool = registered.find((item) => item.name === 'machine_env')
+  assert.ok(envTool, '应该注册 machine_env 工具')
+  assert.equal(typeof envTool.execute, 'function')
+  assert.equal(envTool.isConcurrencySafe(), true, 'machine_env 是只读工具，应可并发')
+  console.log('ok 注册:', envTool.name)
 
   // 1a-ter. bringToFront 参数与 helper 参数拼装（不真的切前台）
   assert.equal(tool.parameters.properties.bringToFront?.type, 'boolean', '参数表应暴露 bringToFront')

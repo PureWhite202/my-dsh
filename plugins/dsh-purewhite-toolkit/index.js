@@ -21,6 +21,17 @@ import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync,
 import { dirname, isAbsolute, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
+import { createMachineEnvTool, normalizeEnvConfig } from './machine-env.js'
+
+export {
+  COMMON_TOOLS,
+  buildWindowsScript,
+  collectEnvironment,
+  createMachineEnvTool,
+  normalizeEnvConfig,
+  renderEnvValue,
+} from './machine-env.js'
+
 /** Cordis 插件名，与 cordis.patch.yml 里的 name 一致。 */
 export const name = 'dsh-purewhite-toolkit'
 
@@ -203,6 +214,20 @@ export function apply(ctx, config = {}) {
       ctx.effect(register, 'dsh-purewhite-toolkit: screenshot')
     } else {
       register()
+    }
+
+    // machine_env 是只读工具，跟截图互不影响；采集本身失败只降级成告警，不阻断注册。
+    const envConfig = normalizeEnvConfig(config ?? {})
+    if (envConfig.enabled) {
+      // 传原始 config：createMachineEnvTool 内部同样走 normalizeEnvConfig，
+      // 这样 envToolName / envTtlMs 才读得到（传选项对象会因为键名不同而静默回退默认值）。
+      const envDefinition = createMachineEnvTool(ctx, config ?? {})
+      const registerEnv = () => ctx.tools.register(envDefinition)
+      if (typeof ctx.effect === 'function') {
+        ctx.effect(registerEnv, 'dsh-purewhite-toolkit: machine_env')
+      } else {
+        registerEnv()
+      }
     }
   }
 

@@ -1,6 +1,6 @@
 # dsh-purewhite-toolkit（纯白莱茵自用工具集）
 
-自用 DSH 插件合集。现在只有一个工具：`screenshot`。后续加工具时直接往 `index.js` 里加定义，不用新建插件包。
+自用 DSH 插件合集。现在有两个工具：`screenshot` 和 `machine_env`。后续加工具时直接往 `index.js` 里加定义，不用新建插件包（`machine_env` 的实现拆在 `machine-env.js`，由 `index.js` 再导出）。
 
 ## 工具：screenshot
 
@@ -46,6 +46,47 @@
 | `HELPER_BUILD_FAILED` / `HELPER_COMPILER_MISSING` | Windows helper 编译失败且无法回退 |
 | `CAPTURE_TIMEOUT` | 截图进程超时（20 秒） |
 | `CAPTURE_SPAWN_FAILED` / `CAPTURE_FAILED` / `CONVERT_FAILED` | 子进程起不来 / 截图失败 / 转码失败 |
+
+## 工具：machine_env（2026-11-25 新增）
+
+返回本机「常用开发环境」：运行时、包管理器、工具链的版本与安装路径，以及 **PATH 上找不到的常用工具**。解决的是模型默认假设 `rg` / `jq` / `docker` 一定存在、结果写出跑不通命令的问题。只读，不写文件，不改配置。
+
+| 参数 | 类型 | 默认 | 说明 |
+|---|---|---|---|
+| `scope` | `summary` / `tool` / `path` | `summary` | 总览 / 查单个工具 / 看 PATH 与环境变量 |
+| `name` | string | — | `scope=tool` 时必填：命令名，不限于常用清单 |
+| `refresh` | boolean | `false` | 跳过缓存重新采集 |
+
+`summary` 渲染出来的样子（数值是本机占位）：
+
+```text
+# 本机环境
+PUREWHITE · Microsoft Windows 11 专业版 (10.0.28000) · x64 · 31.2 GB
+生成于 2026/11/25 12:20:00
+
+## 运行时
+  node        v22.11.0                  C:\Program Files\nodejs\node.exe
+  python      Python 3.13.1             C:\Program Files\Python313\python.exe
+  ...
+
+## 包管理器
+  winget      v1.11.430                 C:\Windows\System32\winget.exe
+
+## 常用但缺失（PATH 上找不到）
+docker pnpm yarn rg jq gh go cargo kubectl wsl cursor
+```
+
+采集范围（`COMMON_TOOLS`）：node / npm / pnpm / yarn / bun / deno / python / pip / uv / poetry / conda / go / rustc / cargo / java / dotnet / ruby / php，winget / scoop / choco / brew，git / gh / docker / podman / kubectl / terraform / code / cursor / rg / fd / jq / yq / curl / wget / ffmpeg / 7z / nvidia-smi / wsl，pwsh / bash / zsh。清单外的工具用 `scope=tool` 现查。故意不采集注册表里那几百条已安装应用：对模型判断「命令能不能跑」没有帮助，只会挤占上下文。
+
+实现要点：
+
+- **一次子进程批量探测**：Windows 走 `powershell.exe -Command`，macOS 走 `/bin/sh -c`，所有工具在一个进程里跑完，不是每个工具 spawn 一次。
+- **`Get-Command -CommandType Application`**：只认真正的可执行文件，避免把 `curl` 这类 PowerShell 别名当成真命令。
+- **版本探测顺序**：`--version` → `-version` → `-v`；`go` 用 `go version`，`nvidia-smi` 用 `--query-gpu=driver_version`。
+- **缓存**：进程内 120 秒，`refresh: true` 强制重采。
+- **环境变量白名单**：只收 `JAVA_HOME`、`GOROOT`、`CARGO_HOME`、`PNPM_HOME` 等开发路径变量；名字带 `TOKEN` / `SECRET` / `PASSWORD` / `KEY` / `AUTH` 的一律跳过。
+- **失败降级**：探针整体失败时返回「全部未找到 + 一条 warning」，工具照常可用，不影响截图。
+
 
 ## 技能：sync-config / blackboard / create-in-purewhite（2026-11-10、2026-11-18 新增）
 
@@ -175,13 +216,14 @@ bundle 里声明了一个 `readonly` Agent 预设（模式下拉里的「只读�
 - 解除只读后写入的旋钮默认是 `danger-full-access` / `never`（和这台机器 profile 的默认权限预设一致），可用下面三个配置键改；Agent 预设不能中途切换，所以顶部模式标签仍显示「只读模式」；
 - **会话头部徽标**：Host 侧注册了一个客户端可见投影 `readonlyGuard`（`{ released }`，从 `sandbox/mode` 事件折叠：钉成 read-only 后再出现非只读模式即为 released）；客户端 `client.js` 在 `conversation.session.header.actions` 上挂 `readonly-switched`（order -9），只在「Agent 预设是 readonly 且 released」时渲染「已切换」小徽标。首次新增客户端模块后需要刷新页面；
 - 左下角权限下拉里的「只读模式」（键 `read-only-mode`）来自 profile 的 `cordis.patch.yml`，不是本插件；它和 Agent 预设共用同一个名字，让权限芯片显示「只读模式」而不是 `Custom`。
+- `preset` 配置接受单个字符串或字符串数组：当前是 `[readonly, companion]`，陪伴终端用的精简预设也会被同样钉成只读。
 - **profile 重置恢复**：profile 层的权限预设存档在 `profile-snippet.yml`（整行 `- id: permission`，4 个 preset + defaultPreset）。profile 被重置或换机器时，把这一行替换进 `~/.dsh/profiles/<profile>/cordis.patch.yml` 即可恢复下拉项；Agent 预设、守卫和徽标在插件里，不需要这份存档。
 
 配置（`cordis.patch.yml` 里 `readonly-guard` 行的 `config`）：
 
 | 键 | 默认 | 说明 |
 |---|---|---|
-| `preset` | `readonly` | 要钉成只读的 Agent 预设 id |
+| `preset` | `readonly` | 要钉成只读的 Agent 预设 id，可写一个字符串或一个数组 |
 | `permissionPreset` | `read-only-mode` | 写进会话日志的权限预设名，影响权限芯片的推导显示 |
 | `writablePreset` | `danger-full-access` | 用户批准后写入的权限预设名 |
 | `writableMode` | `danger-full-access` | 用户批准后写入的沙箱模式 |
@@ -215,6 +257,36 @@ bundle 里声明了一个 `agent-mode` Agent 预设（模式下拉里的「智�
 
 改动后如果模式下拉里没有「智能体模式」，把 `dsh-purewhite-toolkit` 关一次再开，或者重启 DSH。
 
+## 陪伴终端（右侧边栏旁路会话，2026-11-24 新增）
+
+右侧边栏开始页多一张「陪伴终端」卡片，点一下就在当前主会话里派生一个子会话，标签里是「上输出、下输入」的对话。它回答「主会话现在在干什么」「刚才那个决定是什么」这类问题，不打断主对话，回答也不写进主对话记录。
+
+- **两种模式**：卡片上「询问模式」「计划模式」两个按钮。询问模式就主会话正在做的事回答；计划模式先逐个追问细节，最后给一份可执行清单。模式在创建时固定（写在子会话的 spawn label 里），标签顶部只显示模式徽标——要换模式就新开一个。
+- **能看见主会话**：每次请求前，宿主把主会话最近 12 条模型可见消息拼成 `<main_session_record>` 放进运行时上下文。内容没变就不重复追加，变了才追加一条声明「替换更早版本」的快照。思考块、工具参数、系统消息不进摘要，工具结果截到 300 字符。
+- **思考只显示在生成过程中**：标签体里渲染一段作用域样式，把 `[data-variant='think'][data-state='ok']`（已结束的思考行）藏起来；生成中的 `data-state='running'` 照常显示。依赖的是宿主的语义属性，宿主哪天改名，规则会静默失效（思考重新显示），不会崩、不影响别处。
+- **历史折叠栏**：工具条右侧「历史」，展开后只列每轮的问题与最终回答（倒序），长回答可展开全文。
+- **只读**：陪伴会话固定用新增的 `companion` Agent 预设——由只读预设精简而来，去掉派子会话、工作流、定时任务、目标、present、插件管理；`readonly-guard` 的 `preset` 列表里也加上了它，首轮照样钉成 `read-only` + `never`。
+
+数据流：卡片 → 在主会话里执行 `/companion new <mode>` → 宿主 `startActivation({ provider: 'spawn', agentPreset: 'companion', label: 'companion-<mode>', delivery: 'caller' })` → 客户端从 `subagentCatalog` 的差值里拿到子会话 id → 打开 `dsh-resource://companion/session/<child>?parent=<main>&mode=<mode>`。对话本身复用宿主的 `sidebar.chat.conversation` 插槽，输入框、流式输出、停止都是现成的。
+
+**限制**：
+
+- 新开一个陪伴终端会在主会话里留一行命令回执（和 `/plan`、`/compact` 同类）；要彻底消除需要改用自定义 HTTP 路由，本版没做。
+- 陪伴会话是主会话的子会话：计入每棵树默认 8 个的并发名额，主 Agent 的 `list_agents` 能看到它（label 是 `companion-plan` / `companion-ask`），也能给它发消息。
+- 窗口固定 12 条，所以它看到的是主会话的最近进展，不是整段历史；`digestWindow` 可调大。
+- 模式不支持中途切换；刷新页面后标签标题读的是子会话日志里的 label，不依赖内存状态。
+
+配置（`cordis.patch.yml` 里 `companion` 行的 `config`）：
+
+| 键 | 默认 | 说明 |
+|---|---|---|
+| `enabled` | `true` | 关掉后不注册命令、投影与两段提示词 |
+| `preset` | `companion` | 陪伴会话使用的 Agent 预设；不可用时命令直接报错，不降级到可写预设 |
+| `digestWindow` | `12` | 注入的主会话消息条数 |
+| `digestMaxChars` | `8000` | 注入文本的总长上限（只剩一条超长消息时可能略超，不会为了凑数把它丢掉） |
+
+改完要重启 DSH（宿主侧改动）；客户端改动刷新页面即可。
+
 ## 配置
 
 `cordis.patch.yml` 里 `config`，全部可省略：
@@ -229,6 +301,9 @@ bundle 里声明了一个 `agent-mode` Agent 预设（模式下拉里的「智�
 | `backend` | `auto` | `auto` / `helper` / `powershell`（Windows）；macOS 恒走 `screencapture`，该键只做兼容 |
 | `cursor` | `false` | 默认是否画鼠标指针 |
 | `blankUniformity` | `0.995` | 判定纯色画面的阈值 |
+| `env` | `true` | 是否注册 `machine_env` 工具 |
+| `envToolName` | `machine_env` | `machine_env` 的工具名 |
+| `envTtlMs` | `120000` | 环境采集结果的缓存时长（毫秒），0 = 每次都重采 |
 | `skills` | `true` | 是否注册插件自带的技能（`skills/` 目录） |
 
 ## 构建与测试
@@ -236,12 +311,15 @@ bundle 里声明了一个 `agent-mode` Agent 预设（模式下拉里的「智�
 ```bash
 node scripts/build-helper.mjs      # Windows：编译 build/dshtool-capture.exe（csc，约 0.2 秒）
 node test/smoke.mjs                # 冒烟测试：纯函数单测 + 真截一张屏 + 区域 + 窗口错误路径
-node test/readonly-guard.test.mjs  # 只读守卫单测：钉住/幂等/非首轮/提示词/申请工具（13 个场景）
+node test/readonly-guard.test.mjs  # 只读守卫单测：钉住/幂等/非首轮/提示词/申请工具/多预设（16 个场景）
 node test/agent-mode-guard.test.mjs # 智能体模式守卫单测：任务板首轮开启/幂等/子代理/提示词/工具拦截（11 个场景）
 node test/skills-register.test.mjs  # 技能注册：skills/ 自动发现、source=bundled、每个技能都能解析
 node test/skills.test.mjs           # 技能调用策略：手动触发、默认值、布尔写法、注册透传（6 个场景）
 node test/lazy-skills.test.mjs      # 懒加载技能：frontmatter、目录扫描、手势、注入、命令协议（28 个场景）
-node test/client-module.test.mjs    # 客户端模块：__ModuleLoader__ 注册、侧边栏行/面板注册、命令通道分支（8 个场景）
+node test/companion.test.mjs        # 陪伴终端：命令解析、主会话摘要、投影、提示词分区、派生（19 个场景）
+node test/companion-config.test.mjs # 陪伴终端装配：精简预设、守卫预设列表、package.json 入口
+node test/client-module.test.mjs    # 客户端模块：__ModuleLoader__ 注册、侧边栏行/面板/右栏标签、命令通道分支（16 个场景）
+node test/machine-env.test.mjs      # machine_env：清单分类、探针失败降级、环境变量脱敏、渲染、缓存、scope 分发（9 个场景）
 ```
 
 macOS 不需要构建步骤（系统自带 `screencapture` / `sips` / `osascript`），直接 `node test/smoke.mjs`。
@@ -351,3 +429,29 @@ profile 里按普通 bundle 安装（`link:` 指向本目录），宿主会读 `
 - `node scripts/build-helper.mjs --force`、`node test/smoke.mjs`（含新增的参数拼装断言）、其余 5 个测试文件全部通过。
 - 实现过程中修掉的问题：① 只做 `AttachThreadInput` 时可见窗口场景 `ForegroundRestoreFailed`（焦点留在目标窗口），对照实验后补了 Alt 解锁兜底；② 「先最小化、再还焦点」会让 Alt 解锁事件落到别的程序上，已改成「先还焦点、再最小化」。
 - 未验证：没有在真实第三方 GPU 应用（Chromium / UWP）上跑 `bringToFront`，测试窗口是原生 GDI 程序；这些应用的前台重绘时序可能更慢。
+
+## 验证记录（2026-11-25，machine_env）
+
+- 单测 `node test/machine-env.test.mjs`：10 个场景通过——常用清单分类、采集有/无、探针整体失败降级、环境变量白名单与脱敏（名字含 TOKEN / PASSWORD 的变量被丢弃）、summary / tool / path 三种渲染、缓存命中与 `refresh` 强制重采、scope 分发与 `MISSING_NAME` / `ToolNotFound`、配置默认值、Windows 探针脚本防回归断言。
+- 真机实测（Win11 build 28000）：43 个常用工具里 18 个在 PATH 上，版本全部采到；node v24.18.0、npm 11.16.0、git 2.55.0.windows.3、code 1.129.1、winget v1.29.290、dotnet 10.0.302、nvidia-smi 驱动 591.86，与直接跑命令得到的结果逐项一致。
+- 耗时：首次采集 3665 ms，缓存命中 0.00 ms，`refresh: true` 3732 ms。
+- 实现过程中修掉的问题（都是真机才暴露、假探针测不到）：
+  1. 用 `| Select-Object -First 1` 截断版本输出会把 `$LASTEXITCODE` 污染成 -1，git 的版本因此一直判定失败；
+  2. 同一个原因让 `$raw` 保留上一轮的值，npm 报出了 git 的版本号（版本串台）；
+  3. `$ErrorActionPreference = "SilentlyContinue"` 下 `2>&1` 的 stderr 记录会被吞，java、npm 走 stderr 的版本输出拿到 0 行。
+  以上统一改成 `@(& cmd /c "...")` 收集全部输出、每轮重置 `$ver`，并加了防回归断言锁住这三条。
+- `npm test`：构建 helper + 前面 7 个测试文件 + machine_env 10 个场景 + 冒烟测试全部通过，退出码 0。
+- 未验证：当前宿主进程尚未重载插件，`machine_env` 还没出现在真实会话的工具列表里。把 `dsh-purewhite-toolkit` 关一次再开（或重启 DSH）后，需要在会话里确认：工具列表出现 `machine_env`，`scope=summary` 的返回与本记录一致，`scope=tool name=python` 能查到清单外的工具。
+
+## 修复记录（2026-11-25，工具 schema 被宿主拒收导致整插件加载失败）
+
+- 现象：插件管理器里 `include:purewhite-toolkit` 是 `enabled=true` 但 `fiberPhase=failed`，`diagnostic` 指向 `machine_env` 的返回 schema。主插件没加载，`screenshot`、`machine_env` 与三个内置技能（`sync-config`、`blackboard`、`create-in-purewhite`）一起消失；同 bundle 的 `lazy-skills`、`policies`、`companion`、`readonly-guard`、`agent-mode-guard` 是独立插件行，不受影响，所以写作规范、陪伴终端和懒加载技能还在。
+- 根因：宿主 `@deepseek-ai/dsh-tools` 的 JSON Schema 子集只接受单一 `type` 字符串、布尔 `additionalProperties`，可空字段要用 `oneOf`。`machine-env.js` 里 `ENV_TOOL_VALUE_SCHEMA` 的 `path` / `version` 写成 `type: ['string', 'null']`，`OUTPUT_SCHEMA.report.vars` 写成对象式 `additionalProperties: { type: 'string' }`，三处都在子集外，校验器拒收整条插件。
+- 修法：`path` / `version` 改成 `oneOf: [{ type: 'string' }, { type: 'null' }]`；`vars` 改成 `additionalProperties: true`。
+- 验证：
+  - 从 `app.asar` 提取宿主真实的 `@deepseek-ai/dsh-tools` 校验器（`lib/types/json-schema.js`），对 `machine_env` 与 `screenshot` 的 `parameters` / `output.schema` 四组对象跑 `assertSupportedJsonSchema` 与 `assertObjectJsonSchema`，全部通过。
+  - 插件管理器把 `include:purewhite-toolkit` 关一次再开：`fiberPhase` 从 `failed` 变为 `active`。
+  - 当前会话技能目录重新出现 `blackboard`、`sync-config`；`create-in-purewhite` 仍是 `disable-model-invocation`，按设计不进模型目录，只保留 `/create-in-purewhite` 手势。
+  - 假 ctx 跑 `apply()`：`tools.register` 收到 `screenshot` 与 `machine_env` 两条定义，均带 `parameters` 与 `output.schema`。
+  - 回归：`node --check index.js`、`node --check machine-env.js` 通过；`machine-env` 单测全过；`skills-register`（blackboard、create-in-purewhite、sync-config）、`skills` 6/6、`lazy-skills` 28/28、`policies` 11/11 通过。
+- 未验证：重载是在当前会话内做的，`machine_env` 的真实调用还没跑。下次新开会话确认工具列表出现 `screenshot` 与 `machine_env`，并跑一次 `scope=summary` 对照上面的真机实测数据。

@@ -3,13 +3,14 @@
   "version": "0.6.0",
   "private": true,
   "type": "module",
-  "description": "纯白莱茵自用 DSH 工具集：screenshot 工具、内置技能（sync-config、blackboard、create-in-purewhite）、懒加载技能目录、只读模式与智能体模式两个 Agent 预设及其守卫、提示词注入。",
+  "description": "纯白莱茵自用 DSH 工具集：screenshot 工具、内置技能（sync-config、blackboard、create-in-purewhite）、懒加载技能目录、只读模式与智能体模式两个 Agent 预设及其守卫、陪伴终端（右侧边栏旁路会话）、提示词注入。",
   "main": "index.js",
   "exports": {
     ".": "./index.js",
     "./readonly-guard": "./readonly-guard.js",
     "./agent-mode-guard": "./agent-mode-guard.js",
     "./lazy-skills": "./lazy-skills.js",
+    "./companion": "./companion.js",
     "./policies": "./policies.js",
     "./client": "./client.js",
     "./package.json": "./package.json"
@@ -19,7 +20,9 @@
     "readonly-guard.js",
     "agent-mode-guard.js",
     "lazy-skills.js",
+    "companion.js",
     "policies.js",
+    "machine-env.js",
     "prompts",
     "client.js",
     "cordis.patch.yml",
@@ -41,16 +44,18 @@
       "inject": [
         "@deepseek-ai/dsh-client-ui-conversation",
         "@deepseek-ai/dsh-client-ui-sidebar",
+        "@deepseek-ai/dsh-client-ui-sidebar-right",
         "@deepseek-ai/dsh-client-ui-layout",
         "@deepseek-ai/dsh-client-ui-session",
         "@deepseek-ai/dsh-client-connection",
+        "@deepseek-ai/dsh-client-resources",
         "@deepseek-ai/dsh-client-locale"
       ]
     }
   },
   "scripts": {
     "build": "node scripts/build-helper.mjs",
-    "test": "node scripts/build-helper.mjs && node test/skills-register.test.mjs && node test/skills.test.mjs && node test/lazy-skills.test.mjs && node test/client-module.test.mjs && node test/smoke.mjs"
+    "test": "node scripts/build-helper.mjs && node test/skills-register.test.mjs && node test/skills.test.mjs && node test/lazy-skills.test.mjs && node test/companion.test.mjs && node test/companion-config.test.mjs && node test/client-module.test.mjs && node test/machine-env.test.mjs && node test/smoke.mjs"
   },
   "keywords": [
     "dsh",

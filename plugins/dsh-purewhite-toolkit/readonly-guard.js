@@ -54,7 +54,7 @@ const REJECT_LABEL = '保持只读'
  */
 export function apply(ctx, config = {}) {
   if (ctx === null || typeof ctx !== 'object') return
-  const preset = stringOption(config, 'preset', DEFAULT_PRESET)
+  const presets = presetsOption(config)
   const permissionPreset = stringOption(config, 'permissionPreset', DEFAULT_PERMISSION_PRESET)
   const writable = {
     preset: stringOption(config, 'writablePreset', DEFAULT_WRITABLE_PRESET),
@@ -85,7 +85,7 @@ export function apply(ctx, config = {}) {
     ctx.on('agent/pre-step', async ({ agent } = {}, next) => {
       const decision = await next()
       try {
-        pinIfNeeded(ctx, agent?.session, preset, permissionPreset)
+        pinIfNeeded(ctx, agent?.session, presets, permissionPreset)
       } catch (error) {
         ctx.logger?.warn?.('readonly-guard: failed to pin read-only mode: %o', error)
       }
@@ -106,7 +106,7 @@ export function apply(ctx, config = {}) {
           when: ({ agent }) =>
             agent !== undefined &&
             agent !== null &&
-            (isReadOnly(ctx, agent.session) || presetFor(ctx, agent.session) === preset),
+            (isReadOnly(ctx, agent.session) || presets.includes(presetFor(ctx, agent.session))),
         },
       )
     })
@@ -151,13 +151,13 @@ const READONLY_GUARD_PROJECTION = {
  * 只在 first turn 生效，后续轮次与恢复会话都不再改写，用户手动切的权限不会被覆盖。
  * @param ctx Cordis 上下文。
  * @param session 当前会话。
- * @param preset 只读 Agent 预设的 id。
+ * @param presets 需要钉住的 Agent 预设 id 列表。
  * @param permissionPreset 记录意图用的权限预设键。
  */
-function pinIfNeeded(ctx, session, preset, permissionPreset) {
+function pinIfNeeded(ctx, session, presets, permissionPreset) {
   if (session === undefined || session === null) return
   if (typeof ctx.agentPresets?.presetForSession !== 'function') return
-  if (ctx.agentPresets.presetForSession(session) !== preset) return
+  if (!presets.includes(ctx.agentPresets.presetForSession(session))) return
 
   const boundary =
     typeof ctx.agents?.turnBoundaryOf === 'function' ? ctx.agents.turnBoundaryOf(session) : undefined
@@ -287,6 +287,18 @@ function presetFor(ctx, session) {
   } catch {
     return null
   }
+}
+
+/**
+ * 读取需要钉住的预设列表：接受单个字符串或字符串数组，非法值回退默认预设。
+ * @param config 插件配置。
+ * @returns 非空的预设 id 列表。
+ */
+export function presetsOption(config) {
+  const value = config?.preset
+  const list = Array.isArray(value) ? value : [value]
+  const valid = list.filter((item) => typeof item === 'string' && item !== '')
+  return valid.length > 0 ? valid : [DEFAULT_PRESET]
 }
 
 /**

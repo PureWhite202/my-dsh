@@ -48,11 +48,34 @@ tests.push({
 })
 
 /** 用假宿主跑一次 apply，返回捕获到的注册项。 */
-function runApply() {
+function runApply(options = {}) {
   const registrations = []
+  const resources = []
+  const tabTypes = []
   const ctx = {
     effect(factory) {
       return factory()
+    },
+    inject(_names, callback) {
+      callback({
+        resources: {
+          register(spec) {
+            resources.push(spec)
+            return () => {}
+          },
+        },
+        sidebarRightTabs: {
+          register(spec) {
+            tabTypes.push(spec)
+            return () => {}
+          },
+        },
+        sessions: {
+          list: { getSnapshot: () => ({ byId: {}, projectionsBySession: {} }) },
+          retain: () => ({ release() {} }),
+          refreshProjections: async () => undefined,
+        },
+      })
     },
     locale: {
       register() {
@@ -80,11 +103,11 @@ function runApply() {
   }
   const factory = loaded[0].factory
   const module = factory((name) => {
-    if (name === 'react') return React
+    if (name === 'react') return options.react ?? React
     throw new Error(`unexpected require: ${name}`)
   })
   module.apply(ctx)
-  return { module, registrations }
+  return { module, registrations, resources, tabTypes }
 }
 
 tests.push({
@@ -252,6 +275,178 @@ tests.push({
     assert.equal(parsed.entries[1].file, 'D:/x/multi/SKILL.md')
     assert.equal(parsed.entries[2].broken, true)
     assert.equal(parsed.entries[2].description, '缺 SKILL.md')
+  },
+})
+
+tests.push({
+  name: 'companion 地址往返',
+  run() {
+    const { companionAddress, parseCompanionAddress } = internals()
+    const address = companionAddress('P 1', 'S-1 2', 'plan')
+    assert.equal(address, 'dsh-resource://companion/session/S-1%202?parent=P%201&mode=plan')
+    assert.deepEqual(parseCompanionAddress(address), { parentSessionId: 'P 1', childSessionId: 'S-1 2', mode: 'plan' })
+    assert.equal(parseCompanionAddress('dsh-resource://companion/session/x?mode=ask'), undefined, '缺 parent 算非法')
+    assert.equal(parseCompanionAddress('dsh-resource://companion/session/x?parent=p&mode=fast'), undefined)
+    assert.equal(parseCompanionAddress('dsh-resource://subagentchat/session/x?parent=p&mode=ask'), undefined)
+    assert.equal(parseCompanionAddress('not a url'), undefined)
+  },
+})
+
+tests.push({
+  name: 'apply 注册 companion 资源与标签类型',
+  run() {
+    const { resources, tabTypes } = runApply()
+    assert.equal(resources.length, 1)
+    assert.equal(resources[0].protocol, 'companion')
+    assert.equal(typeof resources[0].open, 'function')
+
+    assert.equal(tabTypes.length, 1)
+    const tab = tabTypes[0]
+    assert.equal(tab.id, 'dsh-purewhite-toolkit/companion')
+    assert.equal(tab.kind, 'companion')
+    assert.equal(tab.multiple, true)
+    assert.deepEqual(tab.patterns, ['dsh-resource://companion/session/**'])
+    assert.equal(tab.guide.length, 1)
+    assert.equal(tab.guide[0].id, 'new')
+    assert.equal(typeof tab.title, 'function')
+    assert.equal(tab.canOpen('dsh-resource://companion/session/x?parent=p&mode=ask'), true)
+    assert.equal(tab.canOpen('dsh-resource://companion/session/x?parent=p&mode=nope'), false)
+  },
+})
+
+tests.push({
+  name: '作用域样式只作用于 think/ok',
+  run() {
+    const { COMPANION_STYLE } = internals()
+    assert.ok(COMPANION_STYLE.includes("[data-companion-transcript] [data-variant='think'][data-state='ok']"))
+    assert.ok(COMPANION_STYLE.includes('display: none'))
+  },
+})
+
+/** 递归收集按钮节点。 */
+function collectButtons(node, out = []) {
+  if (node === null || typeof node !== 'object') return out
+  if (Array.isArray(node)) {
+    for (const child of node) collectButtons(child, out)
+    return out
+  }
+  if (node.type === 'button') {
+    out.push({ label: typeof node.children?.[0] === 'string' ? node.children[0] : '' })
+  }
+  for (const child of node.children ?? []) collectButtons(child, out)
+  return out
+}
+
+tests.push({
+  name: '引导卡片注册在 sidebar.right.tab.guide.entry 下',
+  run() {
+    const { registrations } = runApply()
+    const card = registrations.find((item) => item.spec.name === 'sidebar.right.tab.guide.entry')
+    assert.ok(card !== undefined, '应注册陪伴终端引导卡片')
+    assert.equal(card.spec.key, 'dsh-purewhite-toolkit/companion')
+    assert.equal(card.spec.locale, 'companion')
+    assert.equal(typeof card.component, 'function')
+  },
+})
+
+tests.push({
+  name: '引导卡片渲染出两个模式按钮',
+  run() {
+    const { registrations } = runApply()
+    const card = registrations.find((item) => item.spec.name === 'sidebar.right.tab.guide.entry')
+    const tree = card.component({
+      title: '陪伴终端',
+      description: '就主会话提问',
+      kind: 'companion',
+      t: (key) => key,
+      useTabInfo: () => ({ tab: { actions: { openResource() {} } } }),
+    })
+    assert.equal(tree.type, 'div')
+    const buttons = collectButtons(tree)
+    assert.deepEqual(buttons.map((button) => button.label), ['ask', 'plan'])
+  },
+})
+
+tests.push({
+  name: 'groupHistory：相邻 user/assistant 配对，缺回答也保留',
+  run() {
+    const { groupHistory } = internals()
+    assert.deepEqual(groupHistory([
+      { id: 'u1', role: 'user', text: '问一' },
+      { id: 'a1', role: 'assistant', text: '答一' },
+      { id: 'u2', role: 'user', text: '问二' },
+    ]), [{ question: '问一', answer: '答一' }, { question: '问二', answer: '' }])
+    assert.deepEqual(groupHistory([]), [])
+  },
+})
+
+tests.push({
+  name: '标签体在无资源时只渲染壳，且带作用域样式',
+  run() {
+    const { registrations } = runApply()
+    const body = registrations.find((item) => item.spec.name === 'sidebar.right.pane.tab')
+    assert.ok(body !== undefined, '应注册标签体')
+    assert.equal(body.spec.key, 'dsh-purewhite-toolkit/companion')
+    assert.deepEqual(body.spec.children, { 'sidebar.chat.conversation': { kind: 'single', scope: 'session' } })
+
+    const tree = body.component({
+      t: (key) => key,
+      useTabInfo: () => ({ tab: { contentId: 'dsh-resource://companion/session/x?parent=p&mode=ask' } }),
+      useResource: () => ({ value: undefined }),
+      SessionProvider: (props) => props.children,
+      renderSlot: () => null,
+      useSessions: () => undefined,
+    })
+    assert.equal(tree.type, 'div')
+    assert.ok(tree.props['data-companion-transcript'] !== undefined)
+    assert.ok(JSON.stringify(tree).includes("[data-variant='think'][data-state='ok']"), '应渲染作用域样式')
+    assert.ok(JSON.stringify(tree).includes('mode.badge.ask'), '无投影时用地址里的模式兜底')
+  },
+})
+
+tests.push({
+  name: '标题坐位以投影为准，地址只兜底',
+  run() {
+    const { registrations } = runApply()
+    const title = registrations.find((item) => item.spec.name === 'sidebar.right.pane.tab.title')
+    assert.ok(title !== undefined, '应注册标题坐位')
+
+    const withProjection = title.component({
+      t: (key) => key,
+      useTabInfo: () => ({ tab: { contentId: 'dsh-resource://companion/session/x?parent=p&mode=ask' } }),
+      useSessions: () => ({ state: 'ready', values: { companionState: { label: 'companion-plan' } } }),
+    })
+    assert.ok(JSON.stringify(withProjection).includes('mode.badge.plan'), '投影说有 plan 就该是 plan')
+
+    const withoutProjection = title.component({
+      t: (key) => key,
+      useTabInfo: () => ({ tab: { contentId: 'dsh-resource://companion/session/x?parent=p&mode=ask' } }),
+      useSessions: () => undefined,
+    })
+    assert.ok(JSON.stringify(withoutProjection).includes('mode.badge.ask'))
+  },
+})
+
+tests.push({
+  name: '引导卡片出错时显示错误与重试按钮',
+  run() {
+    // 这个 React 替身让卡片一上来就处在 error 相位，正好覆盖失败分支。
+    const errorReact = {
+      createElement: React.createElement,
+      useState: () => [{ phase: 'error', error: 'boom', mode: 'plan' }, () => {}],
+      useEffect() {},
+    }
+    const { registrations } = runApply({ react: errorReact })
+    const card = registrations.find((item) => item.spec.name === 'sidebar.right.tab.guide.entry')
+    const tree = card.component({
+      title: '陪伴终端',
+      description: '就主会话提问',
+      kind: 'companion',
+      t: (key) => key,
+      useTabInfo: () => ({ tab: { actions: { openResource() {} } } }),
+    })
+    assert.deepEqual(collectButtons(tree).map((button) => button.label), ['ask', 'plan', 'retry'])
+    assert.ok(JSON.stringify(tree).includes('boom'), '错误文本应显示出来')
   },
 })
 

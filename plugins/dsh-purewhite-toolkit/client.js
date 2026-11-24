@@ -74,6 +74,190 @@ window.__ModuleLoader__.load({
       hint: 'A /name gesture needs a space or the end of the line after it, same as DSH built-in skills.',
     }
 
+    const COMPANION_NS = 'companion'
+    const COMPANION_TAB_ID = 'dsh-purewhite-toolkit/companion'
+    const COMPANION_PREFIX = 'dsh-resource://companion/session/'
+    const COMPANION_MODES = ['plan', 'ask']
+    /** 陪伴终端的定位属性 + 只隐藏「已结束」的思考行（生成中的 data-state 是 running）。 */
+    const COMPANION_STYLE = "[data-companion-transcript] [data-variant='think'][data-state='ok'] { display: none !important; }"
+
+    const companionZh = {
+      title: '陪伴终端',
+      new: '陪伴终端',
+      description: '就主会话正在做的事提问，只读，不动文件',
+      ask: '询问模式',
+      plan: '计划模式',
+      creating: '创建中…',
+      failed: '没能新建陪伴终端：{message}',
+      commandFailed: '命令没有执行成功：/companion 可能没加载。',
+      timeout: '8 秒内没等到新会话出现：它可能已经建好，只是没拿到 id。去主会话的子智能体列表里找一下，或重试。',
+      retry: '重试',
+      noSession: '先打开一个会话，陪伴终端要挂在这个会话上。',
+      noChannel: '当前界面拿不到命令通道，无法新建陪伴终端。',
+      history: '历史',
+      historyEmpty: '还没有历史输出。',
+      expand: '展开全文',
+      collapse: '收起',
+      'mode.badge.ask': '陪伴·询问',
+      'mode.badge.plan': '陪伴·计划',
+    }
+    const companionEn = {
+      title: 'Companion',
+      new: 'Companion',
+      description: 'Ask about what the main conversation is doing — read-only, no file changes',
+      ask: 'Ask mode',
+      plan: 'Plan mode',
+      creating: 'Creating…',
+      failed: 'Could not start the companion terminal: {message}',
+      commandFailed: 'The command did not run; /companion may not be loaded.',
+      timeout: 'No new session appeared within 8s; it may exist without an id being captured. Check the subagent list, or retry.',
+      retry: 'Retry',
+      noSession: 'Open a session first: the companion terminal attaches to it.',
+      noChannel: 'The command channel is unavailable in this client.',
+      history: 'History',
+      historyEmpty: 'No earlier output yet.',
+      expand: 'Show full text',
+      collapse: 'Collapse',
+      'mode.badge.ask': 'Companion · Ask',
+      'mode.badge.plan': 'Companion · Plan',
+    }
+
+    /**
+     * 解析陪伴终端标签的地址。
+     *
+     * 地址形如 `dsh-resource://companion/session/<child>?parent=<main>&mode=plan|ask`：
+     * 父会话 id 必须带上，客户端 retain 子会话时要按直接父会话地址。
+     *
+     * @param value 候选地址。
+     * @returns `{ parentSessionId, childSessionId, mode }`；不是陪伴终端地址时 undefined。
+     */
+    function parseCompanionAddress(value) {
+      let url
+      try {
+        url = new URL(String(value))
+      } catch {
+        return undefined
+      }
+      if (url.protocol !== 'dsh-resource:' || url.hostname.toLowerCase() !== 'companion') return undefined
+      const parts = url.pathname.split('/').filter(Boolean)
+      if (parts.length !== 2 || parts[0] !== 'session') return undefined
+      const parentSessionId = url.searchParams.get('parent')
+      const mode = url.searchParams.get('mode')
+      if (typeof parentSessionId !== 'string' || parentSessionId === '') return undefined
+      if (COMPANION_MODES.includes(mode) === false) return undefined
+      let childSessionId
+      try {
+        childSessionId = decodeURIComponent(parts[1])
+      } catch {
+        return undefined
+      }
+      if (childSessionId === '') return undefined
+      return { parentSessionId, childSessionId, mode }
+    }
+
+    /**
+     * 拼陪伴终端标签的地址。
+     * @param parentSessionId 主会话 id。
+     * @param childSessionId 陪伴子会话 id。
+     * @param mode `'plan'` 或 `'ask'`。
+     * @returns `dsh-resource://companion/session/...` 地址。
+     */
+    function companionAddress(parentSessionId, childSessionId, mode) {
+      return `${COMPANION_PREFIX}${encodeURIComponent(childSessionId)}`
+        + `?parent=${encodeURIComponent(parentSessionId)}&mode=${encodeURIComponent(mode)}`
+    }
+
+    /** 等 signal abort；已经 abort 时立刻返回。 */
+    function waitForAbort(signal) {
+      if (signal === undefined || signal === null) return Promise.resolve()
+      if (signal.aborted === true) return Promise.resolve()
+      return new Promise((resolve) => {
+        signal.addEventListener('abort', () => { resolve() }, { once: true })
+      })
+    }
+
+    /**
+     * 陪伴终端的资源协议：标签打开期间持有一份子会话引用。
+     * @param sessions 客户端会话服务。
+     * @returns `ctx.resources.register` 需要的 provider。
+     */
+    function companionResource(sessions) {
+      return {
+        protocol: 'companion',
+        async *open(address, options) {
+          const parsed = parseCompanionAddress(address)
+          if (parsed === undefined) throw new Error(`companion: invalid resource address "${address}"`)
+          const signal = options?.signal
+          if (signal?.aborted === true) return
+          const reference = sessions.retain(
+            {
+              parentSessionId: parsed.parentSessionId,
+              childSessionId: parsed.childSessionId,
+              mode: 'continuable',
+            },
+            { source: 'companionTab', signal },
+          )
+          try {
+            yield { ok: true, value: { ...parsed, reference } }
+            await waitForAbort(signal)
+          } finally {
+            reference.release()
+          }
+        },
+      }
+    }
+
+    /**
+     * 把「用户 / 助手」平铺的历史条目配成问答对。
+     * @param turns `companionTurns` 投影的 turns。
+     * @returns `[{ question, answer }]`；只有问题没有回答时 answer 为空串。
+     */
+    function groupHistory(turns) {
+      const pairs = []
+      let pending = ''
+      const hasPending = () => pending !== ''
+      for (const turn of Array.isArray(turns) ? turns : []) {
+        if (turn === null || typeof turn !== 'object') continue
+        if (turn.role === 'user') {
+          if (hasPending()) pairs.push({ question: pending, answer: '' })
+          pending = typeof turn.text === 'string' ? turn.text : ''
+          continue
+        }
+        if (turn.role === 'assistant' && hasPending()) {
+          pairs.push({ question: pending, answer: typeof turn.text === 'string' ? turn.text : '' })
+          pending = ''
+        }
+      }
+      if (hasPending()) pairs.push({ question: pending, answer: '' })
+      return pairs
+    }
+
+    /**
+     * 从陪伴终端的 spawn label 还原模式（客户端自己的一份，不能 import 宿主模块）。
+     *
+     * 宿主 `companion.js` 的 `modeFromLabel()` 是同一份契约；改前缀或取值时两边要一起改，
+     * 否则标签标题会永远退回地址里的模式。
+     *
+     * @param label 投影里拿到的 label。
+     * @returns `'plan'` / `'ask'`；其它情况 null。
+     */
+    function modeFromCompanionLabel(label) {
+      if (label === 'companion-plan') return 'plan'
+      if (label === 'companion-ask') return 'ask'
+      return null
+    }
+
+    /**
+     * 按字数截断并加省略号。
+     * @param text 原文。
+     * @param max 上限。
+     * @returns 截断后的文本。
+     */
+    function truncateText(text, max) {
+      const value = typeof text === 'string' ? text : ''
+      return value.length <= max ? value : `${value.slice(0, max)}…`
+    }
+
     /**
      * 会话头部徽标：只读预设 + 投影 released 为 true 时显示。
      * @param props 插槽标准属性（useProjection、t）。
@@ -254,7 +438,18 @@ window.__ModuleLoader__.load({
       // （"cannot get property \"remote.commands\" without inject"），面板就拿不到命令通道。
       inject: ['slots', 'locale', 'remote.commands'],
       /** 只给测试用的内部函数，宿主侧不会读这两个字段。 */
-      __internals: { parseListing, runHostCommand, withTimeout },
+      __internals: {
+        parseListing,
+        runHostCommand,
+        withTimeout,
+        parseCompanionAddress,
+        companionAddress,
+        groupHistory,
+        modeFromCompanionLabel,
+        truncateText,
+        COMPANION_STYLE,
+        COMPANION_TAB_ID,
+      },
       apply(ctx) {
         ctx.effect(
           () => ctx.locale.register(BADGE_NS, { zh: badgeZh, en: badgeEn }),
@@ -266,6 +461,456 @@ window.__ModuleLoader__.load({
         )
 
         const t = typeof ctx.locale.bind === 'function' ? ctx.locale.bind(NS) : (key) => key
+
+        ctx.effect(
+          () => ctx.locale.register(COMPANION_NS, { zh: companionZh, en: companionEn }),
+          'dsh-purewhite-toolkit: companion locale',
+        )
+        const tCompanion = typeof ctx.locale.bind === 'function' ? ctx.locale.bind(COMPANION_NS) : (key) => key
+
+        // 右侧边栏的陪伴终端：资源协议 + 标签类型 + 开始页卡片。
+        /** 取一个客户端服务；拿不到时返回 undefined。 */
+        const service = (name) => {
+          try {
+            return typeof ctx.get === 'function' ? ctx.get(name) : undefined
+          } catch {
+            return undefined
+          }
+        }
+
+        /** 取命令通道：优先按完整服务名取，退一步再走 remote 的嵌套属性。 */
+        const remoteCommands = () => {
+          const direct = service('remote.commands')
+          if (direct !== undefined && direct !== null && typeof direct.execute === 'function') return direct
+          try {
+            const nested = service('remote')?.commands
+            if (nested !== undefined && nested !== null && typeof nested.execute === 'function') return nested
+          } catch {
+            // 没 inject 时 cordis 会拒绝这个属性访问，按「没有通道」处理。
+          }
+          return undefined
+        }
+
+        /** 当前主会话 id。 */
+        const currentSessionId = () => {
+          try {
+            const current = service('uiSession')?.adapter?.current
+            if (current === undefined || typeof current.getSnapshot !== 'function') return undefined
+            const key = current.getSnapshot()?.key
+            return typeof key === 'string' && key !== '' ? key : undefined
+          } catch {
+            return undefined
+          }
+        }
+
+        const sleep = (ms) => new Promise((resolve) => { setTimeout(resolve, ms) })
+
+        /** 读主会话当前的 subagentCatalog 行。 */
+        const catalogEntries = async (sessions, parentId) => {
+          try {
+            await sessions.refreshProjections?.(parentId)
+          } catch {
+            // 刷不出来就按空处理，调用方自己超时。
+          }
+          const state = sessions.list?.getSnapshot?.()
+          const entries = state?.projectionsBySession?.[parentId]?.values?.subagentCatalog
+          return Array.isArray(entries) ? entries : []
+        }
+
+        /** 等新建的陪伴子会话出现在父会话的 catalog 里。 */
+        const pollChild = async (sessions, parentId, before, label, deadlineMs = 8000) => {
+          const started = Date.now()
+          while (Date.now() - started < deadlineMs) {
+            const entries = await catalogEntries(sessions, parentId)
+            const hit = entries.find((entry) => entry !== null && typeof entry === 'object'
+              && entry.label === label && !before.has(entry.id))
+            if (hit !== undefined) return hit.id
+            await sleep(150)
+          }
+          return undefined
+        }
+
+        if (typeof ctx.inject === 'function') {
+          ctx.inject(['resources', 'sidebarRightTabs', 'sessions'], (scope) => {
+            const resources = scope?.resources
+            const tabs = scope?.sidebarRightTabs
+            const sessions = scope?.sessions
+            if (resources === undefined || resources === null || typeof resources.register !== 'function') return
+            if (tabs === undefined || tabs === null || typeof tabs.register !== 'function') return
+            if (sessions === undefined || sessions === null || typeof sessions.retain !== 'function') return
+
+            ctx.effect(
+              () => resources.register(companionResource(sessions)),
+              'dsh-purewhite-toolkit: companion resource',
+            )
+            ctx.effect(
+              () => tabs.register({
+                id: COMPANION_TAB_ID,
+                kind: 'companion',
+                multiple: true,
+                patterns: [`${COMPANION_PREFIX}**`],
+                canOpen: (address) => parseCompanionAddress(address) !== undefined,
+                title: () => tCompanion('title'),
+                guide: [
+                  {
+                    id: 'new',
+                    order: 30,
+                    title: () => tCompanion('new'),
+                    description: () => tCompanion('description'),
+                  },
+                ],
+              }),
+              'dsh-purewhite-toolkit: companion tab type',
+            )
+
+            /**
+             * 开始页卡片：两个模式按钮，点一下就在当前主会话里建一个陪伴子会话。
+             * @param props 插槽标准属性（title、description、useTabInfo、t）。
+             * @returns 卡片节点。
+             */
+            function CompanionGuide({ title, description, useTabInfo, t }) {
+              const { tab } = useTabInfo()
+              const [state, setState] = React.useState({ phase: 'idle', error: '', mode: 'ask' })
+
+              const create = (mode) => {
+                if (state.phase === 'creating') return
+                setState({ phase: 'creating', error: '', mode })
+                void (async () => {
+                  try {
+                    const parentSessionId = currentSessionId()
+                    if (parentSessionId === undefined) throw new Error(t('noSession'))
+                    const commands = remoteCommands()
+                    if (commands === undefined) throw new Error(t('noChannel'))
+
+                    const before = new Set((await catalogEntries(sessions, parentSessionId))
+                      .map((entry) => (entry === null || typeof entry !== 'object' ? undefined : entry.id)))
+                    const outcome = await runHostCommand({
+                      commands,
+                      sessions,
+                      sessionId: parentSessionId,
+                      line: `/companion new ${mode}`,
+                    })
+                    if (outcome.stage !== 'ok' || outcome.result?.ok !== true) throw new Error(t('commandFailed'))
+
+                    const child = await pollChild(sessions, parentSessionId, before, `companion-${mode}`)
+                    if (child === undefined) throw new Error(t('timeout'))
+
+                    tab.actions.openResource(companionAddress(parentSessionId, child, mode), { replaceTab: true })
+                    setState({ phase: 'idle', error: '' })
+                  } catch (error) {
+                    const message = error instanceof Error ? error.message : String(error)
+                    setState({ phase: 'error', error: t('failed').replace('{message}', message) })
+                  }
+                })()
+              }
+
+              const creating = state.phase === 'creating'
+              return h(
+                'div',
+                {
+                  style: {
+                    display: 'flex',
+                    flexDirection: 'column',
+                    gap: 8,
+                    padding: '12px 14px',
+                    borderRadius: 12,
+                    border: '0.5px solid var(--dsw-alias-border-l1)',
+                    background: 'var(--dsw-alias-card-fill)',
+                  },
+                },
+                h(
+                  'div',
+                  { style: { display: 'flex', flexDirection: 'column', gap: 2 } },
+                  h('span', { style: { fontSize: 13, fontWeight: 600, color: 'var(--dsw-alias-label-primary)' } }, title),
+                  h('span', { style: { fontSize: 12, color: 'var(--dsw-alias-label-secondary)' } }, description),
+                ),
+                h(
+                  'div',
+                  { style: { display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' } },
+                  ...['ask', 'plan'].map((mode) => h(
+                    'button',
+                    {
+                      key: mode,
+                      type: 'button',
+                      disabled: creating,
+                      onClick: () => create(mode),
+                      style: {
+                        height: 28,
+                        padding: '0 12px',
+                        borderRadius: 8,
+                        border: '0.5px solid var(--dsw-alias-border-l1)',
+                        background: 'var(--dsw-alias-card-fill)',
+                        color: 'var(--dsw-alias-label-primary)',
+                        fontSize: 13,
+                        lineHeight: '24px',
+                        cursor: creating ? 'default' : 'pointer',
+                        opacity: creating ? 0.55 : 1,
+                      },
+                    },
+                    t(mode),
+                  )),
+                  creating
+                    ? h('span', { style: { fontSize: 12, color: 'var(--dsw-alias-label-tertiary)' } }, t('creating'))
+                    : null,
+                ),
+                state.phase === 'error'
+                  ? h(
+                    'div',
+                    { style: { display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' } },
+                    h('span', { style: { fontSize: 12, color: 'var(--dsw-alias-state-warn-label)' } }, state.error),
+                    h(
+                      'button',
+                      {
+                        type: 'button',
+                        onClick: () => create(state.mode),
+                        style: {
+                          height: 24,
+                          padding: '0 8px',
+                          borderRadius: 6,
+                          border: '0.5px solid var(--dsw-alias-border-l1)',
+                          background: 'var(--dsw-alias-card-fill)',
+                          color: 'var(--dsw-alias-label-secondary)',
+                          fontSize: 12,
+                          cursor: 'pointer',
+                        },
+                      },
+                      t('retry'),
+                    ),
+                  )
+                  : null,
+              )
+            }
+
+            ctx.slots.inject('sidebar.right.tab.guide.entry', () => ctx.slots.register({
+              name: 'sidebar.right.tab.guide.entry',
+              key: COMPANION_TAB_ID,
+              locale: COMPANION_NS,
+            }, CompanionGuide))
+
+            /**
+             * 一条历史记录：问题 + 最终回答，长回答可展开。
+             * @param props `{ item, t }`。
+             * @returns 条目节点。
+             */
+            function HistoryItem({ item, t }) {
+              const [open, setOpen] = React.useState(false)
+              const long = item.answer.length > 600
+              const answer = item.answer === ''
+                ? '—'
+                : open || !long ? item.answer : `${item.answer.slice(0, 600)}…`
+              return h(
+                'div',
+                {
+                  style: {
+                    display: 'flex',
+                    flexDirection: 'column',
+                    gap: 2,
+                    padding: '6px 8px',
+                    borderRadius: 8,
+                    background: 'var(--dsw-alias-bg-module-platform)',
+                  },
+                },
+                h(
+                  'div',
+                  { style: { fontSize: 12, fontWeight: 600, color: 'var(--dsw-alias-label-secondary)' } },
+                  truncateText(item.question, 120),
+                ),
+                h(
+                  'div',
+                  {
+                    style: {
+                      fontSize: 12,
+                      lineHeight: '18px',
+                      color: 'var(--dsw-alias-label-primary)',
+                      whiteSpace: 'pre-wrap',
+                    },
+                  },
+                  answer,
+                ),
+                long
+                  ? h(
+                    'button',
+                    {
+                      type: 'button',
+                      onClick: () => setOpen((value) => !value),
+                      style: {
+                        alignSelf: 'flex-start',
+                        padding: 0,
+                        border: 'none',
+                        background: 'none',
+                        color: 'var(--dsw-alias-label-tertiary)',
+                        fontSize: 12,
+                        cursor: 'pointer',
+                      },
+                    },
+                    open ? t('collapse') : t('expand'),
+                  )
+                  : null,
+              )
+            }
+
+            /**
+             * 历史折叠栏：只列每轮的问题与最终回答，最新的在上。
+             * @param props `{ turns, t }`。
+             * @returns 历史区节点。
+             */
+            function CompanionHistory({ turns, t }) {
+              const items = groupHistory(turns).reverse()
+              if (items.length === 0) {
+                return h(
+                  'p',
+                  { style: { margin: 0, padding: '8px 12px', fontSize: 12, color: 'var(--dsw-alias-label-tertiary)' } },
+                  t('historyEmpty'),
+                )
+              }
+              return h(
+                'div',
+                {
+                  style: {
+                    display: 'flex',
+                    flexDirection: 'column',
+                    gap: 8,
+                    maxHeight: 240,
+                    overflowY: 'auto',
+                    padding: '8px 12px',
+                  },
+                },
+                ...items.map((item, index) => h(HistoryItem, {
+                  key: `${index}-${item.question.slice(0, 12)}`,
+                  item,
+                  t,
+                })),
+              )
+            }
+
+            /**
+             * 标签体：工具条（模式徽标 + 历史入口）+ 历史折叠栏 + 宿主的对话渲染。
+             * @param props 插槽标准属性。
+             * @returns 标签节点。
+             */
+            function CompanionTab({ useTabInfo, useResource, useSessions, SessionProvider, renderSlot, t }) {
+              const { tab } = useTabInfo()
+              const parsed = parseCompanionAddress(tab.contentId)
+              const resource = useResource(tab.contentId)
+              const [open, setOpen] = React.useState(false)
+              const childId = parsed === undefined ? undefined : parsed.childSessionId
+              const projection = useSessions((state) => (childId === undefined
+                ? undefined
+                : state?.projectionsBySession?.[childId]))
+
+              React.useEffect(() => {
+                if (childId === undefined) return
+                try {
+                  void sessions.refreshProjections?.(childId)
+                } catch {
+                  // 投影没刷出来就按「还没加载」处理。
+                }
+              }, [childId])
+
+              const mode = modeFromCompanionLabel(projection?.values?.companionState?.label) ?? parsed?.mode ?? 'ask'
+              const turns = projection?.values?.companionTurns?.turns ?? []
+              const value = resource?.value
+
+              return h(
+                'div',
+                {
+                  'data-companion-transcript': '',
+                  style: {
+                    display: 'flex',
+                    flexDirection: 'column',
+                    height: '100%',
+                    minHeight: 0,
+                    color: 'var(--dsw-alias-label-primary)',
+                  },
+                },
+                h('style', null, COMPANION_STYLE),
+                h(
+                  'div',
+                  {
+                    style: {
+                      display: 'flex',
+                      alignItems: 'center',
+                      gap: 8,
+                      padding: '8px 12px',
+                      borderBottom: '0.5px solid var(--dsw-alias-border-l1)',
+                    },
+                  },
+                  h(
+                    'span',
+                    { style: { fontSize: 12, fontWeight: 600, color: 'var(--dsw-alias-label-secondary)' } },
+                    t(`mode.badge.${mode}`),
+                  ),
+                  h(
+                    'button',
+                    {
+                      type: 'button',
+                      onClick: () => setOpen((value_) => !value_),
+                      style: {
+                        height: 24,
+                        padding: '0 8px',
+                        borderRadius: 6,
+                        border: '0.5px solid var(--dsw-alias-border-l1)',
+                        background: 'var(--dsw-alias-card-fill)',
+                        color: 'var(--dsw-alias-label-secondary)',
+                        fontSize: 12,
+                        cursor: 'pointer',
+                      },
+                    },
+                    t('history'),
+                  ),
+                ),
+                open ? h(CompanionHistory, { turns, t }) : null,
+                h(
+                  'div',
+                  { style: { flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column' } },
+                  value === undefined || value === null
+                    ? null
+                    : h(SessionProvider, { session: value.reference }, renderSlot('sidebar.chat.conversation', {})),
+                ),
+              )
+            }
+
+            /**
+             * 标签标题：优先读投影里的 label，读不到就用地址里的模式。
+             * @param props 插槽标准属性。
+             * @returns 标题节点。
+             */
+            function CompanionTitle({ useTabInfo, useSessions, t }) {
+              const { tab } = useTabInfo()
+              const parsed = parseCompanionAddress(tab.contentId)
+              const childId = parsed === undefined ? undefined : parsed.childSessionId
+              const projection = useSessions((state) => (childId === undefined
+                ? undefined
+                : state?.projectionsBySession?.[childId]))
+              const mode = modeFromCompanionLabel(projection?.values?.companionState?.label) ?? parsed?.mode
+              return h(
+                'span',
+                {
+                  style: {
+                    fontSize: 12,
+                    fontWeight: 500,
+                    color: 'var(--dsw-alias-label-secondary)',
+                    whiteSpace: 'nowrap',
+                  },
+                },
+                mode === 'plan' || mode === 'ask' ? t(`mode.badge.${mode}`) : t('title'),
+              )
+            }
+
+            ctx.slots.inject('sidebar.right.pane.tab', () => ctx.slots.register({
+              name: 'sidebar.right.pane.tab',
+              key: COMPANION_TAB_ID,
+              locale: COMPANION_NS,
+              children: { 'sidebar.chat.conversation': { kind: 'single', scope: 'session' } },
+            }, CompanionTab))
+
+            ctx.slots.inject('sidebar.right.pane.tab.title', () => ctx.slots.register({
+              name: 'sidebar.right.pane.tab.title',
+              key: COMPANION_TAB_ID,
+              locale: COMPANION_NS,
+            }, CompanionTitle))
+          })
+        }
 
         /** 面板：列表、复制、打开目录。 */
         function LazySkillsPanel() {
@@ -279,43 +924,11 @@ window.__ModuleLoader__.load({
           })
           const [copied, setCopied] = React.useState('')
 
-          const service = (name) => {
-            try {
-              return typeof ctx.get === 'function' ? ctx.get(name) : undefined
-            } catch {
-              return undefined
-            }
-          }
-
-          const sessionId = () => {
-            try {
-              const current = service('uiSession')?.adapter?.current
-              if (current === undefined || typeof current.getSnapshot !== 'function') return undefined
-              const key = current.getSnapshot()?.key
-              return typeof key === 'string' && key !== '' ? key : undefined
-            } catch {
-              return undefined
-            }
-          }
-
-          /** 取命令通道：优先按完整服务名取，退一步再走 remote 的嵌套属性。 */
-          const remoteCommands = () => {
-            const direct = service('remote.commands')
-            if (direct !== undefined && direct !== null && typeof direct.execute === 'function') return direct
-            try {
-              const nested = service('remote')?.commands
-              if (nested !== undefined && nested !== null && typeof nested.execute === 'function') return nested
-            } catch {
-              // 没 inject 时 cordis 会拒绝这个属性访问，按「没有通道」处理。
-            }
-            return undefined
-          }
-
           /** 出错时附在消息后面的诊断：哪一环没接上。 */
           const diagnostics = () => {
             try {
               const commands = remoteCommands()
-              const id = sessionId()
+              const id = currentSessionId()
               const sessions = service('sessions')
               return [
                 `remote=${commands === undefined ? 'no' : 'yes'}`,
@@ -331,7 +944,7 @@ window.__ModuleLoader__.load({
           const callCommand = (line) => runHostCommand({
             commands: remoteCommands(),
             sessions: service('sessions'),
-            sessionId: sessionId(),
+            sessionId: currentSessionId(),
             line,
           })
 

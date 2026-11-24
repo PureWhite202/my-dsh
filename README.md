@@ -19,7 +19,7 @@
 
 `dsh-talk-map-local`（会话地图本地大改版 v0.1.23）于 2026-11-17 从仓库移除：本机现用源码在 `default-workspace\dsh-talk-map`，需要历史版本时从 git 历史取（移除前最后一个提交 `e817cef`）。
 
-2026-11-24：移除 `plugins/dsh-genui`、`plugins/dsh-memory-evolve` 两个只含来源记录的目录（本机均未安装）；新增 `plugins/dsh-mnemon`（npm 来源记录）与 `plugins/yue2-studio-mcp`（自制 bundle，源码入库）。本机还装着 `dsh-balance-strip`（npm 0.1.5，上游 github.com/CPHWQ/dsh-balance-strip），这次按需暂不入库。
+2026-11-24：移除 `plugins/dsh-genui`、`plugins/dsh-memory-evolve` 两个只含来源记录的目录（本机均未安装）；新增 `plugins/dsh-mnemon`（npm 来源记录）与 `plugins/yue2-studio-mcp`（自制 bundle，源码入库）。`dsh-balance-strip`（npm 0.1.5，上游 github.com/CPHWQ/dsh-balance-strip）按需暂不入库；2026-11-25 核对本机 desktop profile 的依赖与 `node_modules`，已无此包。
 
 ## 技能
 
@@ -30,6 +30,8 @@
 | [plugins/dsh-purewhite-toolkit/skills/create-in-purewhite](plugins/dsh-purewhite-toolkit/skills/create-in-purewhite/SKILL.md) | 收口规则：本轮要新建或改写的功能、技能、工具、提示词、Agent 预设，一律在本插件里实现并随插件打包 | `/create-in-purewhite`（`/` 后跟空格或行尾），不进模型技能目录 |
 
 插件自带的技能随插件加载时注册（`ctx.skills.register`），不需要单独软链；`skills/` 下每个子目录一个技能，加目录就会被发现（`index.js` 自动扫描）。`create-in-purewhite` 的 frontmatter 写了 `disable-model-invocation: true`，只保留 `/` 手势入口。
+
+`ppt-master`（v6.10.0）属于懒加载技能：放在本机 `~/.dsh/lazy-skills/` 下（`lazy-skills` 模块默认扫描 `$DSH_HOME/lazy-skills`，没有就是 `~/.dsh/lazy-skills`），由 `/ppt-master` 手势触发、现读现注入，不进模型技能目录。整包约 38.6 MB、13098 个文件，不入库；仓库只保留这条说明。
 
 2026-11-18：`dsh-purewhite-toolkit` 新增 `blackboard`（南安普顿 Blackboard Ultra 取数）与 `create-in-purewhite`（新建能力收口到本插件）两个内置技能；`index.js` 现在会读 frontmatter 的 `disable-model-invocation` / `user-invocable` 并传进 `skills.register`，同时带上 `resourceBase`（插件根目录）。
 

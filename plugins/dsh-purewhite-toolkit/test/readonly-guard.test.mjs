@@ -7,10 +7,10 @@
  */
 
 import assert from 'node:assert/strict'
-import { apply } from '../readonly-guard.js'
+import { apply, presetsOption } from '../readonly-guard.js'
 
 /** 构造一次被测运行。 */
-function setup(overrides = {}) {
+function setup(overrides = {}, config = { preset: 'readonly', permissionPreset: 'read-only-mode' }) {
   const state = {
     preset: 'readonly',
     lastTurn: 0,
@@ -81,7 +81,7 @@ function setup(overrides = {}) {
     agents: { turnBoundaryOf: () => ({ lastTurn: state.lastTurn }) },
     agentPresets: { presetForSession: () => state.preset },
   }
-  apply(ctx, { preset: 'readonly', permissionPreset: 'read-only-mode' })
+  apply(ctx, config)
   return {
     state,
     handlers,
@@ -296,6 +296,38 @@ tests.push({
 
     state = definition.apply(state, { type: 'sandbox/mode', data: { mode: 'read-only' } })
     assert.deepEqual(definition.wire.view(state), { released: false }, 'returning to read-only clears it')
+  },
+})
+
+tests.push({
+  name: 'preset 数组：companion 预设也会被钉成只读',
+  async run() {
+    const { handlers, appended, session } = setup(
+      { preset: 'companion' },
+      { preset: ['readonly', 'companion'], permissionPreset: 'read-only-mode' },
+    )
+    await runPreStep(handlers, session)
+    assert.deepEqual(appended.map(([type]) => type), ['permission/preset', 'sandbox/mode', 'approval/policy'])
+  },
+})
+
+tests.push({
+  name: 'preset 数组：不在列表里的预设不钉',
+  async run() {
+    const { handlers, appended, session } = setup({ preset: 'standard' }, { preset: ['readonly', 'companion'] })
+    await runPreStep(handlers, session)
+    assert.equal(appended.length, 0)
+  },
+})
+
+tests.push({
+  name: 'presetsOption：字符串、数组、非法值',
+  run() {
+    assert.deepEqual(presetsOption({}), ['readonly'])
+    assert.deepEqual(presetsOption({ preset: 'x' }), ['x'])
+    assert.deepEqual(presetsOption({ preset: ['a', 'b'] }), ['a', 'b'])
+    assert.deepEqual(presetsOption({ preset: ['a', '', 3] }), ['a'])
+    assert.deepEqual(presetsOption({ preset: [] }), ['readonly'])
   },
 })
 

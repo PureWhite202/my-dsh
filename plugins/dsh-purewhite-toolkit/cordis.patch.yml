@@ -12,6 +12,9 @@
         #   backend: auto             # auto | helper | powershell（Windows）；macOS 恒走 screencapture
         #   cursor: false             # 是否把鼠标指针画进图里
         #   blankUniformity: 0.995    # 判定纯色（黑屏/锁屏）的阈值
+        #   env: true                 # 是否注册 machine_env（本机常用开发环境查询，只读）
+        #   envToolName: machine_env  # machine_env 的工具名
+        #   envTtlMs: 120000          # 环境采集结果缓存（毫秒），0 = 每次都重采
     # 懒加载技能：目录里的技能不进 DSH 技能目录，只在输入 /名字 时现读现注入。
     # 目录默认 $DSH_HOME/lazy-skills（没有就是 ~/.dsh/lazy-skills）。
     - id: lazy-skills
@@ -155,8 +158,83 @@
     - id: readonly-guard
       name: dsh-purewhite-toolkit/readonly-guard
       config:
-        preset: readonly
+        # 只读模式与陪伴终端共用同一套钉子：两者都是只读预设，都要在第一轮把
+        # sandbox 钉成 read-only、approval 钉成 never。
+        preset:
+          - readonly
+          - companion
         permissionPreset: read-only-mode
+
+# 「陪伴终端」Agent 预设：只读能力的精简版。去掉派子会话、工作流、定时任务、目标、
+# present、插件管理这些「能派活、能排期、能改配置」的工具，只留读、查、问、技能、
+# 网页、todo；连会话自己的 plan mode 也不装 —— 陪伴终端的「计划模式」是提示词层面的，
+# 和会话的 plan mode 无关，装进来只会让模型看到一个对不上的 /plan。
+# 右侧边栏的陪伴终端固定用这个预设，并在 readonly-guard 的 preset 列表里一起钉成只读。
+- insert:
+    - id: preset-companion
+      name: '@deepseek-ai/dsh-agent-preset'
+      config:
+        id: companion
+        name: 陪伴终端
+        description: 只读的旁路会话：能读整台电脑，不写文件，不派子会话，不排定时任务，不建目标。
+        order: 9
+        plugins:
+          - id: persona
+            name: '@deepseek-ai/dsh-persona'
+            config:
+              prefix: You are a side-conversation assistant powered by the {{model}} model, running in the right Sidebar.
+          - id: agent-instructions
+            name: '@deepseek-ai/dsh-agent-instructions'
+            config:
+              maxBytes: 65536
+          - id: time-context
+            name: '@deepseek-ai/dsh-time-context'
+          - id: tool-bash
+            name: '@deepseek-ai/dsh-tool-bash'
+            disabled: !!js process.platform === 'win32'
+          - id: tool-pwsh
+            name: '@deepseek-ai/dsh-tool-pwsh'
+            disabled: !!js process.platform !== 'win32'
+          - id: tool-fs
+            name: '@deepseek-ai/dsh-tool-fs'
+            config:
+              applyPatch: false
+          - id: tool-fs-search
+            name: '@deepseek-ai/dsh-tool-fs-search'
+            config:
+              sampleOverCapGlobResults: false
+          - id: skill-filesystem
+            name: '@deepseek-ai/dsh-skill-filesystem'
+          - id: tool-skill
+            name: '@deepseek-ai/dsh-tool-skill'
+          - id: compaction
+            name: cordis:group
+            group: true
+            isolate:
+              compaction: true
+              toolResultPruner: true
+            config:
+              - id: compaction-basic
+                name: '@deepseek-ai/dsh-compaction-basic'
+              - id: command-compact
+                name: '@deepseek-ai/dsh-command-compact'
+              - id: tool-result-pruner
+                name: '@deepseek-ai/dsh-compaction-tool-result-pruner'
+                config:
+                  thresholdChars: 8192
+                  headChars: 4096
+                  tailChars: 1024
+          - id: tool-ask-user
+            name: '@deepseek-ai/dsh-tool-ask-user'
+          - id: tool-todo
+            name: '@deepseek-ai/dsh-tool-todo'
+            config:
+              allowParallelInProgress: true
+          - id: tool-web
+            name: '@deepseek-ai/dsh-tool-web'
+            config:
+              fetch: true
+              searchTimeoutMs: 60000
 
 # 「智能体模式」Agent 预设：主智能体只有读、查、问、派活的工具，改文件和跑命令由
 # 子智能体（standard 预设）完成；首轮由 agent-mode-guard 自动打开 Agent Teams 任务板，
@@ -256,3 +334,14 @@
       config:
         evidence: false
         writing: true
+
+# 陪伴终端：右侧边栏的旁路会话。宿主侧提供 `/companion` 命令、两个会话投影和两段
+# 提示词贡献；客户端侧提供标签类型、引导卡片、标签体与历史折叠栏。
+- insert:
+    - id: companion
+      name: dsh-purewhite-toolkit/companion
+      config:
+        enabled: true
+        #   preset: companion        # 陪伴会话使用的 Agent 预设
+        #   digestWindow: 12         # 注入的主会话消息条数
+        #   digestMaxChars: 8000     # 注入文本的总长上限
