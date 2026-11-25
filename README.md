@@ -12,8 +12,8 @@
 | [dsh-auto-archive](plugins/dsh-auto-archive/) | 启动时归档闲置会话 | 自制 |
 | [superpowers-dsh](plugins/superpowers-dsh/SOURCE.md) | 技能与工作流：TDD、调试、计划、并行子代理、代码评审 | npm 0.5.0 |
 | [dsh-purewhite-toolkit](plugins/dsh-purewhite-toolkit/) | 自用工具集：截图、只读与智能体模式预设、技能懒加载、证据优先与写作规范注入 | 自制 |
-| [dsh-mnemon](plugins/dsh-mnemon/SOURCE.md) | 可插拔的上下文与记忆层：source、strategy 组合，带分层记忆与自演化技能 | npm 0.5.48 |
-| [dshmarket](plugins/dshmarket/SOURCE.md) | 插件市场：浏览、搜索、一键安装社区插件 | npm 1.73.17 |
+| [dsh-mnemon](plugins/dsh-mnemon/SOURCE.md) | 可插拔的上下文与记忆层：source、strategy 组合，带分层记忆与自演化技能 | npm 0.5.53 |
+| [dshmarket](plugins/dshmarket/SOURCE.md) | 插件市场：浏览、搜索、一键安装社区插件 | npm 1.80.1 |
 | [ds-harness-remote](plugins/ds-harness-remote/SOURCE.md) | P2P 端到端加密远程访问 DSH 工作区 | npm 0.6.7 |
 | [yue2-studio-mcp](plugins/yue2-studio-mcp/) | 把本机 YuE2 Studio 的按钮接成 MCP 工具（`mcp__yue2__*`） | 自制 |
 
