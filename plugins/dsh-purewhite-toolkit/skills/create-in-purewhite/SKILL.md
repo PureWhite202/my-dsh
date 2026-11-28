@@ -25,7 +25,7 @@ user-invocable: true
 | 用户要的东西 | 落到 | 接法 |
 |---|---|---|
 | 技能 / skill | `skills/<kebab-case 名>/SKILL.md` | `index.js` 启动时扫描 `skills/*/SKILL.md` 自动注册；**不要**为每个技能改注册代码 |
-| 工具 | `index.js` 里的 `ctx.tools.register` | 照 `createScreenshotTool` 的形状：description、parameters、output.schema、render、execute |
+| 工具 | `index.js` 的 `ctx.tools.register` + 独立 `<名字>.js` | 照 `createMachineEnvTool` 的形状：description、parameters、output.schema、render、execute |
 | 系统提示词 / 长期规则 | `prompts/<名字>.md` + `policies.js` 的 `DOCUMENTS` | `cordis.patch.yml` 的 `policies.config` 加开关 |
 | Agent 预设 / 守卫 | `cordis.patch.yml` + `<名字>-guard.js` | 预设的 `plugins` 清单里挂守卫，参照 `readonly` / `agent-mode` |
 | 测试 | `test/<名字>.test.mjs` | 假 ctx + 纯函数断言，直接 `node test/<名字>.test.mjs` |
@@ -51,9 +51,9 @@ user-invocable: true
 
 ## 工具
 
-1. 加在 `index.js`：写 `createXxxTool(ctx, options)`，在 `apply()` 里 `ctx.tools.register`，配置项走 `normalizeConfig` 并给默认值。
+1. 实现放独立的 `<名字>.js`（或直接写在 `index.js`），在 `apply()` 里 `ctx.tools.register`，配置项走 `normalizeXxxConfig` 并给默认值。
 2. 输入参数、输出 schema、`render` 都要写；失败统一返回 `{ ok: false, code, message }`，不要抛异常给模型。
-3. 平台相关能力写清 fallback（参照截图工具的 Windows helper / PowerShell、macOS screencapture）。
+3. 平台相关能力写清 fallback（参照 `machine-env.js` 的 Windows PowerShell / macOS `/bin/sh` 双路径）。
 4. 不引入第三方依赖；Node 内置模块和系统自带命令优先。
 
 ## 系统提示词 / 长期规则
@@ -76,7 +76,7 @@ user-invocable: true
 |---|---|
 | 任意 JS | `node --check <文件>` |
 | 技能解析 / 注册 | `node test/skills.test.mjs` |
-| 截图或工具注册 | `node test/smoke.mjs` |
+| 工具注册 / 冒烟 | `node test/smoke.mjs` |
 | 提示词注入 | `node test/policies.test.mjs` |
 | 只读 / 智能体守卫 | `node test/readonly-guard.test.mjs`、`node test/agent-mode-guard.test.mjs` |
 | 构建 + 注册 + 冒烟 | `npm test` |

@@ -396,7 +396,7 @@ function runCommand(file, args, options) {
 
 /**
  * 构造 machine_env 工具定义。
- * @param {object} ctx Cordis 上下文（当前未用到，保留以与 screenshot 一致）。
+ * @param {object} ctx Cordis 上下文（当前未用到，保留为将来扩展）。
  * @param {object} [options] 配置 + 测试注入点（probe / host / platform）。
  * @returns {object} 可直接交给 ctx.tools.register 的工具定义。
  */

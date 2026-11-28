@@ -1,51 +1,6 @@
 # dsh-purewhite-toolkit（纯白莱茵自用工具集）
 
-自用 DSH 插件合集。现在有两个工具：`screenshot` 和 `machine_env`。后续加工具时直接往 `index.js` 里加定义，不用新建插件包（`machine_env` 的实现拆在 `machine-env.js`，由 `index.js` 再导出）。
-
-## 工具：screenshot
-
-截取当前桌面（Windows / macOS）并**直接把图片作为内容块返回给模型**，不需要再调用 `read_image`。Windows 走自编译的 C# helper，macOS 走系统 `screencapture` + `sips`，都不需要第三方依赖。
-
-| 参数 | 类型 | 默认 | 说明 |
-|---|---|---|---|
-| `target` | `screen` / `window` / `region` | `screen` | 截取目标 |
-| `window` | string | — | `target=window` 时用：窗口标题子串，不区分大小写（macOS 标题不匹配时再匹配进程名） |
-| `hwnd` | integer | — | 精确窗口编号：Windows 为 HWND，macOS 为 CGWindowID；优先级高于 `window` |
-| `restore` | boolean | `false` | 目标窗口最小化时是否临时恢复后截图（仅 Windows；macOS 不支持，会尝试直接捕获并给警告） |
-| `bringToFront` | boolean | `false` | `target=window` 时把窗口切到前台再截（最小化的先恢复），截完把前台还给原来的窗口；必要时会模拟一次 Alt 按键解开前台锁。会短暂抢焦点（约 0.2–1 秒），不支持 macOS |
-| `region` | `{x,y,width,height}` | — | `target=region` 时用；Windows 为虚拟桌面物理像素，macOS 为点（原点在主屏左上角） |
-| `monitor` | integer | `0` | 显示器序号（1 起）；0 = 所有屏幕合成 |
-| `scale` | number | — | 0.1–1 缩放，省 token |
-| `format` | `png` / `jpeg` | `png` | — |
-| `cursor` | boolean | `false` | 是否把鼠标指针画进图里 |
-| `outDir` | string | 会话工作目录根 | 保存目录，相对路径按会话工作目录解析 |
-| `fileName` | string | 自动生成 | 保存文件名 |
-| `save` | boolean | `true` | `false` 时只返回图片不落盘 |
-
-返回结构：
-
-```json
-{ "ok": true, "path": "...", "width": 1600, "height": 1000, "bytes": 223841,
-  "capture": { "kind": "screen", "bounds": {...} },
-  "image": { "attachmentId": "...", "mediaType": "image/png", "bytes": 223841,
-             "width": 1600, "height": 1000, "name": "screen-20261109-045917.png" },
-  "warnings": [] }
-```
-
-失败时返回 `{ ok: false, code, message }`，`code` 取值：
-
-| code | 含义 |
-|---|---|
-| `WindowNotFound` | 标题/进程名/编号没匹配到窗口，`message` 里附可见窗口列表 |
-| `WindowMinimized` | 目标窗口最小化且 `restore=false` / `bringToFront=false`（macOS 不支持自动恢复） |
-| `WindowNotVisible` | 窗口存在但不可见（Windows） |
-| `BLANK_CAPTURE` | 截到纯色画面（锁屏、UAC 弹窗、GPU 合成空表面、没给屏幕录制权限） |
-| `RegionOutsideScreen` | 区域与屏幕不相交 |
-| `RegionMissing` / `WindowSelectorMissing` | region 尺寸缺失 / window 与 hwnd 都没传 |
-| `SCREEN_RECORDING_DENIED` | macOS 没给「屏幕录制」权限（`error.message` 里有授权步骤） |
-| `HELPER_BUILD_FAILED` / `HELPER_COMPILER_MISSING` | Windows helper 编译失败且无法回退 |
-| `CAPTURE_TIMEOUT` | 截图进程超时（20 秒） |
-| `CAPTURE_SPAWN_FAILED` / `CAPTURE_FAILED` / `CONVERT_FAILED` | 子进程起不来 / 截图失败 / 转码失败 |
+自用 DSH 插件合集。现在有一个工具：`machine_env`（实现拆在 `machine-env.js`，由 `index.js` 再导出）。后续加工具时直接往 `index.js` 里加定义，不用新建插件包。
 
 ## 工具：machine_env（2026-11-25 新增）
 
@@ -85,7 +40,7 @@ docker pnpm yarn rg jq gh go cargo kubectl wsl cursor
 - **版本探测顺序**：`--version` → `-version` → `-v`；`go` 用 `go version`，`nvidia-smi` 用 `--query-gpu=driver_version`。
 - **缓存**：进程内 120 秒，`refresh: true` 强制重采。
 - **环境变量白名单**：只收 `JAVA_HOME`、`GOROOT`、`CARGO_HOME`、`PNPM_HOME` 等开发路径变量；名字带 `TOKEN` / `SECRET` / `PASSWORD` / `KEY` / `AUTH` 的一律跳过。
-- **失败降级**：探针整体失败时返回「全部未找到 + 一条 warning」，工具照常可用，不影响截图。
+- **失败降级**：探针整体失败时返回「全部未找到 + 一条 warning」，工具照常可用，不影响其他工具。
 
 
 ## 技能：sync-config / blackboard / create-in-purewhite（2026-11-10、2026-11-18 新增）
@@ -294,13 +249,6 @@ bundle 里声明了一个 `agent-mode` Agent 预设（模式下拉里的「智�
 | 键 | 默认 | 说明 |
 |---|---|---|
 | `enabled` | `true` | 关掉后不注册工具 |
-| `toolName` | `screenshot` | 工具名，避开同名冲突时可改 |
-| `maxLongEdge` | `1600` | 图片长边上限，0 = 不缩放 |
-| `format` | `png` | 默认格式 |
-| `saveDir` | `''` | 默认保存目录，空 = 会话工作目录根 |
-| `backend` | `auto` | `auto` / `helper` / `powershell`（Windows）；macOS 恒走 `screencapture`，该键只做兼容 |
-| `cursor` | `false` | 默认是否画鼠标指针 |
-| `blankUniformity` | `0.995` | 判定纯色画面的阈值 |
 | `env` | `true` | 是否注册 `machine_env` 工具 |
 | `envToolName` | `machine_env` | `machine_env` 的工具名 |
 | `envTtlMs` | `120000` | 环境采集结果的缓存时长（毫秒），0 = 每次都重采 |
@@ -309,8 +257,7 @@ bundle 里声明了一个 `agent-mode` Agent 预设（模式下拉里的「智�
 ## 构建与测试
 
 ```bash
-node scripts/build-helper.mjs      # Windows：编译 build/dshtool-capture.exe（csc，约 0.2 秒）
-node test/smoke.mjs                # 冒烟测试：纯函数单测 + 真截一张屏 + 区域 + 窗口错误路径
+node test/smoke.mjs                # 冒烟测试：注册 + 内置技能 + machine_env 真跑一次 + 关掉开关
 node test/readonly-guard.test.mjs  # 只读守卫单测：钉住/幂等/非首轮/提示词/申请工具/多预设（16 个场景）
 node test/agent-mode-guard.test.mjs # 智能体模式守卫单测：任务板首轮开启/幂等/子代理/提示词/工具拦截（11 个场景）
 node test/skills-register.test.mjs  # 技能注册：skills/ 自动发现、source=bundled、每个技能都能解析
@@ -319,44 +266,12 @@ node test/lazy-skills.test.mjs      # 懒加载技能：frontmatter、目录扫�
 node test/companion.test.mjs        # 陪伴终端：命令解析、主会话摘要、投影、提示词分区、派生（19 个场景）
 node test/companion-config.test.mjs # 陪伴终端装配：精简预设、守卫预设列表、package.json 入口
 node test/client-module.test.mjs    # 客户端模块：__ModuleLoader__ 注册、侧边栏行/面板/右栏标签、命令通道分支（16 个场景）
-node test/machine-env.test.mjs      # machine_env：清单分类、探针失败降级、环境变量脱敏、渲染、缓存、scope 分发（9 个场景）
+node test/machine-env.test.mjs      # machine_env：清单分类、探针失败降级、环境变量脱敏、渲染、缓存、scope 分发（11 个场景）
 ```
 
-macOS 不需要构建步骤（系统自带 `screencapture` / `sips` / `osascript`），直接 `node test/smoke.mjs`。
+没有构建步骤：machine_env 直接调本机命令探测，不需要额外二进制。
 
-`build/` 是产物目录，不入库（`.gitignore` 已忽略）。首次执行工具时若 exe 不存在或比 `.cs` 旧，会自动重编译。
-
-## 实现说明
-
-- **为什么自己编译 exe**：本机实测 PowerShell 子进程截图 1.35–1.59 秒/次（裸启动就 0.95 秒），csc 编译的 C# helper 只要 0.19–0.22 秒，且天然 DPI 感知。工具层端到端实测：整屏 284–302 毫秒（含落盘与附件），窗口截图约 382 毫秒。helper 由 `native/Capture.cs` 单文件编译，编译耗时约 0.2 秒，不引入任何打包链。
-- **为什么截图先写 `build/.scratch` 再复制**：该 exe 位于工作区内时，Windows 侧只允许它写工作区内的路径（实测 D:\tmp、%TEMP% 都会返回 GDI+ 一般性错误）。所以 helper 只写自己目录下的临时文件，最终落盘由宿主机进程用 Node `fs` 完成。这样即使保存失败，图片仍能通过附件返回。
-- **图片通路**：`ctx.attachments.saveImage()` 落成附件引用，`render` 返回 `[{type:'text'},{type:'image',attachment}]`，与官方 `read_image` 一致（`@deepseek-ai/dsh-tool-fs` 的 `imageReadContent`）。附件服务不可用时自动降级为只给路径。
-- **窗口截图**：`PrintWindow` + `PW_RENDERFULLCONTENT`。被遮挡、非前台、比屏幕还大的窗口都能截；最小化窗口拿不到内容（DWM 不渲染），`restore=true` 时用 `SW_SHOWNOACTIVATE` 临时显示 → 截图 → 再最小化，全程不抢焦点，窗口会可见约 0.4 秒。
-- **`bringToFront`（2026-11-18 新增）**：先把目标窗口切到前台（最小化的先 `SW_RESTORE`），用 `AttachThreadInput` 绕过前台锁、必要时 `SwitchToThisWindow` / topmost 抖动兜底；截完按原样交还——先把焦点还给原前台窗口（这一步失败时最后会模拟一次 Alt 按键解开前台锁，实测是唯一稳定生效的办法），再把原来最小化的窗口重新最小化。这样 GPU 合成窗口（`PrintWindow` 拿不到内容的）也能靠屏幕拷贝拿到正确画面，因为窗口此刻确实在最上层。会短暂抢焦点（实测约 0.4 秒），`ForegroundDenied` / `ForegroundRestoreFailed` 分别表示“切前台被拒”和“焦点还不回去”。
-- **屏幕兜底加遮挡校验**：只有当目标窗口真的盖住截图区域（中心 + 四条边中点用 `WindowFromPoint`/`GetAncestor(GA_ROOT)` 过半命中）时才用屏幕拷贝，否则记 `ScreenFallbackSkippedOccluded`，不再静默截到压在上面的别的窗口。
-- **DPI**：目标窗口是 DPI 不感知的老程序时，按它的 DPI 缩放级别修正位图尺寸，避免右下角出现大片留白。
-
-## macOS 实现（2026-11-10 新增）
-
-- **截屏**：`/usr/sbin/screencapture -x -t png`。整屏按 `NSScreen` 的 frame 算所有显示器的联合矩形，用 `-R` 一次截出（多显示器按桌面布局排布，显示器之间的空隙是黑的）；`monitor=N` 走 `-D N`（1 = 主显示器）。
-- **区域**：`-R x,y,w,h`，坐标单位是**点**（Retina 上输出 2 倍像素），原点在主显示器左上角。
-- **窗口**：JXA（`osascript -l JavaScript`）调 `CGWindowListCopyWindowInfo` 列出窗口，按「进程名精确 > 标题精确 > 标题前缀 > 标题包含 > 进程名包含」打分挑选，然后 `screencapture -o -l <CGWindowID>`（不带阴影）。`hwnd` 直接当 CGWindowID。
-- **缩放/转档/统计**：`sips -Z` 缩长边，`sips -s format jpeg` 转档（质量 88），再把图缩到 24px 的 BMP 上采样算亮度和颜色集中度，纯色判定口径与 Windows helper 一致。
-- **权限**：首次使用需要在「系统设置 → 隐私与安全性 → 屏幕录制」里勾选宿主 App（DeepSeek Harness）并重启。没授权时 `screencapture` 可能只截到壁纸、或返回退出码 1；后者会被归类成 `SCREEN_RECORDING_DENIED`，前者会被 `BLANK_CAPTURE` 拦住。
-
-## 已知限制
-
-- Windows 依赖 user32 / GDI+ / .NET Framework 4.x；macOS 依赖系统自带的 `screencapture` / `sips` / `osascript`。
-- macOS 上最小化窗口**不能**自动恢复；而且系统 API 区分不了“最小化”和“在其它桌面/Space”，两者都会先返回 `WindowMinimized`，传 `restore=true` 才会尝试直接捕获（截到空白就归为 `BLANK_CAPTURE`）；窗口截图不带阴影。
-- macOS 的窗口标题需要「屏幕录制」权限才读得到；没权限时只能按进程名匹配。
-- 没有 `csc.exe` 时 Windows 退到 PowerShell 兜底：只有整屏能力，每次约 1.5 秒。
-- 硬件加速视频、全屏独占游戏、DRM 保护内容、部分 UWP 应用可能截到黑图。
-- 锁屏、UAC 提权弹窗期间截不到真实桌面。
-- 跨虚拟桌面（Windows 多桌面）的窗口行为未验证。
-- `bringToFront` 依赖系统前台锁规则，可能被拒绝（`ForegroundDenied`）；目标窗口是 always-on-top 时会留在最上层（`TopmostWindowStaysOnTop`），没法真正“退回后台”。
-- `bringToFront` 会短暂抢焦点，别在用户打字、全屏游戏或演示时调用；它只保证“截完把前台还给原来的窗口”，不保证窗口的 z-order 完全复原。
-- 屏幕兜底只在目标窗口确实盖在截图区域最上层时生效；被别的窗口遮住时给纯色图并带 `ScreenFallbackSkippedOccluded` 警告（宿主侧可能归类成 `BLANK_CAPTURE`）。
-- 恢复/切前台后如果应用自己不重绘（例如部分 WinForms 程序用缓存位图恢复），等首帧轮询也等不到内容，仍可能截到白屏。
+`build/` 是临时产物目录，不入库（`.gitignore` 已忽略）。
 
 ## 安装
 
@@ -371,7 +286,7 @@ profile 里按普通 bundle 安装（`link:` 指向本目录），宿主会读 `
 #   pnpm install
 ```
 
-安装后新开会话，模型工具列表里应出现 `screenshot`。
+安装后新开会话，模型工具列表里应出现 `machine_env`。
 
 ## 验证记录（2026-11-23，懒加载技能 hidden 模式）
 
@@ -385,21 +300,6 @@ profile 里按普通 bundle 安装（`link:` 指向本目录），宿主会读 `
 - 2026-11-23 追加：面板改成 `sessions.using` 先拿会话引用再发命令（面板不是会话视图，切过来之后对话视图已卸载），并加 12s / 6s 超时与 `remote= / session= / using=` 诊断；`boot`（还没发起）与 `loading`（已发起在等）分开显示。宿主侧确认 `include:lazy-skills` 已挂载且 `fiberPhase=active`。
 - 2026-11-23 追加：`ctx.remote.commands` 是 cordis 的嵌套服务，不声明 `inject: ['remote.commands']` 直接点属性会被拒绝（`cannot get property "remote.commands" without inject`）。客户端模块的 inject 已补上，取通道时优先 `ctx.get('remote.commands')`，退一步才走 `ctx.remote.commands`。
 - 未验证：重载插件并刷新页面之后的实机行为（侧边栏入口是否出现、面板能否取到目录、输入 `/名字` 是否真的注入）。
-
-## 验证记录（2026-11-09，本机 Windows 11 / DSH 0.2.2-rc.1）
-
-- 新开会话（独立 agent）验证：工具列表出现 `screenshot`；调用 `target=screen, save=false, scale=0.4` 后模型收到的是 image 内容块（1024x640、223715 字节、image/png），不是只有文字和路径。这条同时证明第三方 bundle 里 `ctx.get('attachments')` 可用。
-- 整屏、指定窗口（Chrome / VS Code / 资源管理器 / 微信）、最小化窗口 `restore=true` 均截到真实内容。
-- 最小化窗口不加 `restore` 返回 `WindowMinimized`，错误信息里带可见窗口候选标题。
-- 默认落盘位置：不传 `outDir` 时写到会话工作目录根，文件名 `screen-YYYYMMDD-HHmmss.png`。
-- PowerShell 兜底路径可用（仅整屏，800x500 验证通过）。
-- 端到端耗时：整屏 284–302 毫秒，窗口 382 毫秒。
-
-## 验证记录（2026-11-10，本机 macOS 26.6 / DSH 0.2.2-rc.1）
-
-- `node test/smoke.mjs` 全部通过：整屏 1176x764（scale=0.4）、区域 200x120（200x120 点 × 2 倍 ÷ 2）、相对目录、窗口不存在、`save=false`、BMP 统计单测、窗口匹配优先级单测、错误归类单测。
-- 手动验证：`target=window, window="DeepSeek Harness"` 命中宿主窗口（CGWindowID 181，1280x820 点）；`hwnd=181` 同样命中；`target=screen, monitor=1` 可用；`format=jpeg` 正常（sips 质量 88）；越界 region 返回 `RegionOutsideScreen`。
-- 宿主热加载后 `screenshot` 工具可直接调用（截图内容块正常返回）。
 
 ## 验证记录（2026-11-18，插件自带技能：blackboard）
 
@@ -419,17 +319,6 @@ profile 里按普通 bundle 安装（`link:` 指向本目录），宿主会读 `
 - 基线对照：在普通项目里不调用本技能、直接要 `weekly-plan` 技能时，子代理把文件写进了该项目 `.dsh/skills/`；带 `/create-in-purewhite` 注入后，子代理把同类技能写进了工具集 `skills/`，普通项目目录保持不变。
 - 未验证：当前宿主进程尚未重载插件，`/create-in-purewhite` 还没出现在 `/` 菜单与真实注入流程里。需要在插件管理器里把 `dsh-purewhite-toolkit` 关一次再开（或重启 DSH）后，在新会话里确认：模型技能目录不出现该技能、输入 `/create-in-purewhite` 能注入、`skill` 工具加载它报 `not available for model invocation`。
 
-## 验证记录（2026-11-18，bringToFront）
-
-- 探针：`.scratch/front-feature/FrontProbe.exe`（原生 Win32 窗口，自绘渐变色块，启动后不抢焦点显示、900ms 自己最小化）+ `StateProbe.exe`（读 `GetForegroundWindow` / `IsIconic`）+ `FgDebug.exe`（8 种前台切换策略对照）。
-- 前台切换策略对照（Win11 26H1 / build 28000）：`AttachThreadInput` + `SetForegroundWindow`、`SwitchToThisWindow`、topmost 抖动、`AttachThreadInput` + `SwitchToThisWindow`、先抬 z 序再 `SetForegroundWindow` 全部失败；只有「模拟一次 Alt 键解开前台锁 + `SetForegroundWindow`」能把焦点还回去（`FgDebug.cs` 的 A–H 输出，F 成功）。
-- 最小化窗口：`--front 1` 439ms 完成；`foregrounded=true`、`focusRestored=true`，截图 840×630、101 色（有内容），窗口截完回到最小化，`GetForegroundWindow` 前后一致。
-- 可见但被压在后面的窗口：461ms；`foregrounded=true`、`focusRestored=true`，窗口保持打开，前台回到原来的窗口。
-- 工具层 `createScreenshotTool().execute({ target:'window', hwnd, bringToFront:true, save:false })`：`capture.foregrounded/focusRestored` 都为 true，渲染文本含 `restored-from-minimized, brought-to-front`，warnings 里没有 `ForegroundDenied` / `ForegroundRestoreFailed`。
-- `node scripts/build-helper.mjs --force`、`node test/smoke.mjs`（含新增的参数拼装断言）、其余 5 个测试文件全部通过。
-- 实现过程中修掉的问题：① 只做 `AttachThreadInput` 时可见窗口场景 `ForegroundRestoreFailed`（焦点留在目标窗口），对照实验后补了 Alt 解锁兜底；② 「先最小化、再还焦点」会让 Alt 解锁事件落到别的程序上，已改成「先还焦点、再最小化」。
-- 未验证：没有在真实第三方 GPU 应用（Chromium / UWP）上跑 `bringToFront`，测试窗口是原生 GDI 程序；这些应用的前台重绘时序可能更慢。
-
 ## 验证记录（2026-11-25，machine_env）
 
 - 单测 `node test/machine-env.test.mjs`：10 个场景通过——常用清单分类、采集有/无、探针整体失败降级、环境变量白名单与脱敏（名字含 TOKEN / PASSWORD 的变量被丢弃）、summary / tool / path 三种渲染、缓存命中与 `refresh` 强制重采、scope 分发与 `MISSING_NAME` / `ToolNotFound`、配置默认值、Windows 探针脚本防回归断言。
@@ -445,13 +334,15 @@ profile 里按普通 bundle 安装（`link:` 指向本目录），宿主会读 `
 
 ## 修复记录（2026-11-25，工具 schema 被宿主拒收导致整插件加载失败）
 
-- 现象：插件管理器里 `include:purewhite-toolkit` 是 `enabled=true` 但 `fiberPhase=failed`，`diagnostic` 指向 `machine_env` 的返回 schema。主插件没加载，`screenshot`、`machine_env` 与三个内置技能（`sync-config`、`blackboard`、`create-in-purewhite`）一起消失；同 bundle 的 `lazy-skills`、`policies`、`companion`、`readonly-guard`、`agent-mode-guard` 是独立插件行，不受影响，所以写作规范、陪伴终端和懒加载技能还在。
+说明：这条记录写于 `screenshot` 工具移除之前；文中提到的 `screenshot` 已于 2026-11-28 删除。
+
+- 现象：插件管理器里 `include:purewhite-toolkit` 是 `enabled=true` 但 `fiberPhase=failed`，`diagnostic` 指向 `machine_env` 的返回 schema。主插件没加载，`machine_env`（当时还有 `screenshot`）与三个内置技能（`sync-config`、`blackboard`、`create-in-purewhite`）一起消失；同 bundle 的 `lazy-skills`、`policies`、`companion`、`readonly-guard`、`agent-mode-guard` 是独立插件行，不受影响，所以写作规范、陪伴终端和懒加载技能还在。
 - 根因：宿主 `@deepseek-ai/dsh-tools` 的 JSON Schema 子集只接受单一 `type` 字符串、布尔 `additionalProperties`，可空字段要用 `oneOf`。`machine-env.js` 里 `ENV_TOOL_VALUE_SCHEMA` 的 `path` / `version` 写成 `type: ['string', 'null']`，`OUTPUT_SCHEMA.report.vars` 写成对象式 `additionalProperties: { type: 'string' }`，三处都在子集外，校验器拒收整条插件。
 - 修法：`path` / `version` 改成 `oneOf: [{ type: 'string' }, { type: 'null' }]`；`vars` 改成 `additionalProperties: true`。
 - 验证：
-  - 从 `app.asar` 提取宿主真实的 `@deepseek-ai/dsh-tools` 校验器（`lib/types/json-schema.js`），对 `machine_env` 与 `screenshot` 的 `parameters` / `output.schema` 四组对象跑 `assertSupportedJsonSchema` 与 `assertObjectJsonSchema`，全部通过。
+  - 从 `app.asar` 提取宿主真实的 `@deepseek-ai/dsh-tools` 校验器（`lib/types/json-schema.js`），对当时两个工具的 `parameters` / `output.schema` 四组对象跑 `assertSupportedJsonSchema` 与 `assertObjectJsonSchema`，全部通过。
   - 插件管理器把 `include:purewhite-toolkit` 关一次再开：`fiberPhase` 从 `failed` 变为 `active`。
   - 当前会话技能目录重新出现 `blackboard`、`sync-config`；`create-in-purewhite` 仍是 `disable-model-invocation`，按设计不进模型目录，只保留 `/create-in-purewhite` 手势。
-  - 假 ctx 跑 `apply()`：`tools.register` 收到 `screenshot` 与 `machine_env` 两条定义，均带 `parameters` 与 `output.schema`。
+  - 假 ctx 跑 `apply()`：`tools.register` 收到两条定义（`screenshot` 与 `machine_env`），均带 `parameters` 与 `output.schema`。
   - 回归：`node --check index.js`、`node --check machine-env.js` 通过；`machine-env` 单测全过；`skills-register`（blackboard、create-in-purewhite、sync-config）、`skills` 6/6、`lazy-skills` 28/28、`policies` 11/11 通过。
-- 未验证：重载是在当前会话内做的，`machine_env` 的真实调用还没跑。下次新开会话确认工具列表出现 `screenshot` 与 `machine_env`，并跑一次 `scope=summary` 对照上面的真机实测数据。
+- 未验证：重载是在当前会话内做的，`machine_env` 的真实调用还没跑。下次新开会话确认工具列表出现 `machine_env`，并跑一次 `scope=summary` 对照上面的真机实测数据。

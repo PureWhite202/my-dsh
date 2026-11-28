@@ -242,8 +242,7 @@ const HOST = {
     effect(factory) { return factory() },
   }
   apply(host, { env: false })
-  assert.ok(!names.includes('machine_env'), 'env=false 时不应注册 machine_env')
-  assert.ok(names.includes('screenshot'), '截图工具不应受 env 开关影响')
+  assert.deepEqual(names, [], 'env=false 时不应注册任何工具')
 
   const renamed = []
   const host2 = {

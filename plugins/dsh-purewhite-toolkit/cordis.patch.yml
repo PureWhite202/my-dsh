@@ -5,13 +5,6 @@
       name: dsh-purewhite-toolkit
       config:
         enabled: true
-        #   toolName: screenshot      # 工具名，默认 screenshot
-        #   maxLongEdge: 1600         # 图片长边上限，0 = 不缩放
-        #   format: png               # png | jpeg
-        #   saveDir: ''               # 空 = 会话工作目录根
-        #   backend: auto             # auto | helper | powershell（Windows）；macOS 恒走 screencapture
-        #   cursor: false             # 是否把鼠标指针画进图里
-        #   blankUniformity: 0.995    # 判定纯色（黑屏/锁屏）的阈值
         #   env: true                 # 是否注册 machine_env（本机常用开发环境查询，只读）
         #   envToolName: machine_env  # machine_env 的工具名
         #   envTtlMs: 120000          # 环境采集结果缓存（毫秒），0 = 每次都重采
