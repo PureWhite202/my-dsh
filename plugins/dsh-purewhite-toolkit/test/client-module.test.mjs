@@ -70,7 +70,7 @@ function runApply(options = {}) {
             return () => {}
           },
         },
-        sessions: {
+        sessions: options.sessions ?? {
           list: { getSnapshot: () => ({ byId: {}, projectionsBySession: {} }) },
           retain: () => ({ release() {} }),
           refreshProjections: async () => undefined,
@@ -315,6 +315,67 @@ tests.push({
 })
 
 tests.push({
+  name: '陪伴资源 retain 必须声明 conversation facet',
+  async run() {
+    const calls = []
+    const { resources } = runApply({
+      sessions: {
+        list: { getSnapshot: () => ({ byId: {}, projectionsBySession: {} }) },
+        retain(target, options) {
+          calls.push({ target, options })
+          return { release() {} }
+        },
+        refreshProjections: async () => undefined,
+      },
+    })
+    const provider = resources[0]
+    assert.equal(provider.protocol, 'companion')
+
+    const controller = new AbortController()
+    const iterator = provider.open(
+      'dsh-resource://companion/session/C-1?parent=P-1&mode=ask',
+      { signal: controller.signal },
+    )[Symbol.asyncIterator]()
+    const first = await iterator.next()
+    await iterator.return()
+
+    assert.equal(first.done, false)
+    assert.equal(first.value.ok, true)
+    assert.equal(first.value.value.childSessionId, 'C-1')
+    assert.deepEqual(calls[0].target, { parentSessionId: 'P-1', childSessionId: 'C-1', mode: 'continuable' })
+    assert.equal(calls[0].options.source, 'companionTab')
+    // 客户端对话装配器只在有人 retain 了 conversation facet 时才跟随事件流；
+    // 少了它，标签体里会是一个没有消息也没有输入框的空对话区。
+    assert.deepEqual(calls[0].options.facets, { conversation: true })
+  },
+})
+
+tests.push({
+  name: '失效地址不进 retain',
+  async run() {
+    let retained = 0
+    const { resources } = runApply({
+      sessions: {
+        list: { getSnapshot: () => ({ byId: {}, projectionsBySession: {} }) },
+        retain() {
+          retained += 1
+          return { release() {} }
+        },
+        refreshProjections: async () => undefined,
+      },
+    })
+    const provider = resources[0]
+    await assert.rejects(async () => {
+      const iterator = provider.open('dsh-resource://companion/session/C-1?parent=&mode=ask', {
+        signal: new AbortController().signal,
+      })[Symbol.asyncIterator]()
+      await iterator.next()
+    }, /invalid resource address/)
+    assert.equal(retained, 0, '地址解析失败时不应拉引用')
+  },
+})
+
+tests.push({
   name: '作用域样式只作用于 think/ok',
   run() {
     const { COMPANION_STYLE } = internals()
@@ -323,8 +384,18 @@ tests.push({
   },
 })
 
-/** 递归收集按钮节点。 */
-function collectButtons(node, out = []) {
+/** 递归遍历渲染树里的每个节点。 */
+function collectNodes(node, visit) {
+  if (node === null || typeof node !== 'object') return
+  if (Array.isArray(node)) {
+    for (const child of node) collectNodes(child, visit)
+    return
+  }
+  visit(node)
+  for (const child of node.children ?? []) collectNodes(child, visit)
+}
+
+/** 递归收集按钮节点。 */function collectButtons(node, out = []) {
   if (node === null || typeof node !== 'object') return out
   if (Array.isArray(node)) {
     for (const child of node) collectButtons(child, out)
@@ -401,6 +472,70 @@ tests.push({
     assert.ok(tree.props['data-companion-transcript'] !== undefined)
     assert.ok(JSON.stringify(tree).includes("[data-variant='think'][data-state='ok']"), '应渲染作用域样式')
     assert.ok(JSON.stringify(tree).includes('mode.badge.ask'), '无投影时用地址里的模式兜底')
+    assert.ok(JSON.stringify(tree).includes('connecting'), '资源还没就绪时要说明正在打开，不能留空白')
+  },
+})
+
+/** 取标签体组件（已注册的 sidebar.right.pane.tab）。 */
+function companionTab() {
+  const { registrations } = runApply()
+  const body = registrations.find((item) => item.spec.name === 'sidebar.right.pane.tab')
+  assert.ok(body !== undefined, '应注册标签体')
+  return body.component
+}
+
+tests.push({
+  name: '标签体：资源就绪后交给宿主对话渲染',
+  run() {
+    const component = companionTab()
+    const reference = { sessionId: 'C-1' }
+    const provider = (props) => props.children
+    const conversation = { type: 'conversation' }
+    const tree = component({
+      t: (key) => key,
+      useTabInfo: () => ({ tab: { contentId: 'dsh-resource://companion/session/C-1?parent=P-1&mode=ask' } }),
+      useResource: () => ({ status: 'live', value: { reference, childSessionId: 'C-1' } }),
+      SessionProvider: provider,
+      renderSlot: () => conversation,
+      useSessions: () => undefined,
+    })
+    const holders = []
+    collectNodes(tree, (node) => {
+      if (node.type === provider) holders.push(node)
+    })
+    assert.equal(holders.length, 1, '应渲染一个 SessionProvider')
+    assert.equal(holders[0].props.session, reference, 'SessionProvider 应收到 retain 出来的引用')
+    assert.deepEqual(holders[0].children, [conversation], 'SessionProvider 里应是宿主的 sidebar.chat.conversation')
+  },
+})
+
+tests.push({
+  name: '标签体：资源失败时显示失败原因',
+  run() {
+    const component = companionTab()
+    const tree = component({
+      t: (key) => (key === 'openFailed' ? '陪伴会话没能打开：{message}' : key),
+      useTabInfo: () => ({ tab: { contentId: 'dsh-resource://companion/session/C-1?parent=P-1&mode=ask' } }),
+      useResource: () => ({ status: 'failed', value: undefined, failure: { code: 'gateway/internal', message: '未知子会话' } }),
+      SessionProvider: (props) => props.children,
+      renderSlot: () => null,
+      useSessions: () => undefined,
+    })
+    const json = JSON.stringify(tree)
+    assert.ok(json.includes('陪伴会话没能打开'), '应给出失败标题')
+    assert.ok(json.includes('未知子会话'), '应带上失败原因')
+  },
+})
+
+tests.push({
+  name: 'failureText 认识 RemoteError、code 与其它值',
+  run() {
+    const { failureText } = internals()
+    assert.equal(failureText({ code: 'gateway/internal', message: '未知子会话' }), '未知子会话')
+    assert.equal(failureText({ code: 'gateway/cancelled' }), 'gateway/cancelled')
+    assert.equal(failureText(undefined), '')
+    assert.equal(failureText(null), '')
+    assert.equal(failureText('boom'), 'boom')
   },
 })
 

@@ -98,6 +98,8 @@ window.__ModuleLoader__.load({
       historyEmpty: '还没有历史输出。',
       expand: '展开全文',
       collapse: '收起',
+      connecting: '正在打开陪伴会话…',
+      openFailed: '陪伴会话没能打开：{message}',
       'mode.badge.ask': '陪伴·询问',
       'mode.badge.plan': '陪伴·计划',
     }
@@ -118,6 +120,8 @@ window.__ModuleLoader__.load({
       historyEmpty: 'No earlier output yet.',
       expand: 'Show full text',
       collapse: 'Collapse',
+      connecting: 'Opening the companion session…',
+      openFailed: 'The companion session did not open: {message}',
       'mode.badge.ask': 'Companion · Ask',
       'mode.badge.plan': 'Companion · Plan',
     }
@@ -195,7 +199,12 @@ window.__ModuleLoader__.load({
               childSessionId: parsed.childSessionId,
               mode: 'continuable',
             },
-            { source: 'companionTab', signal },
+            // 必须声明 conversation 这个 facet：客户端对话装配器只在「有引用持有
+            // conversation facet」时才跟随会话的事件流（见 dsh-client-ui-conversation
+            // 的 conversation/assembly.ts 的 follow()），少了它标签体里就是一个没有
+            // 消息、也没有输入框的空对话区。ui-subagent 的侧边栏会话（facets:
+            // { conversation: true }）和 sidebar-right 的会话视图都带这个字段。
+            { source: 'companionTab', facets: { conversation: true }, signal },
           )
           try {
             yield { ok: true, value: { ...parsed, reference } }
@@ -256,6 +265,22 @@ window.__ModuleLoader__.load({
     function truncateText(text, max) {
       const value = typeof text === 'string' ? text : ''
       return value.length <= max ? value : `${value.slice(0, max)}…`
+    }
+
+    /**
+     * 把资源失败帧里的错误整理成一句话。
+     *
+     * `useResource` 的快照里 `failure` 是 RemoteError（有 `message` 与 `code`），
+     * 这里只取能展示的部分，取不到就退回字符串形式，避免面板因为格式不认识又变成空的。
+     *
+     * @param failure 快照里的 failure。
+     * @returns 可直接展示的文本；没有失败时返回空串。
+     */
+    function failureText(failure) {
+      if (failure === undefined || failure === null) return ''
+      if (typeof failure.message === 'string' && failure.message !== '') return failure.message
+      if (typeof failure.code === 'string' && failure.code !== '') return failure.code
+      return String(failure)
     }
 
     /**
@@ -447,6 +472,7 @@ window.__ModuleLoader__.load({
         groupHistory,
         modeFromCompanionLabel,
         truncateText,
+        failureText,
         COMPANION_STYLE,
         COMPANION_TAB_ID,
       },
@@ -864,7 +890,22 @@ window.__ModuleLoader__.load({
                   'div',
                   { style: { flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column' } },
                   value === undefined || value === null
-                    ? null
+                    ? h(
+                      'p',
+                      {
+                        style: {
+                          margin: 0,
+                          padding: '12px 14px',
+                          fontSize: 12,
+                          lineHeight: '18px',
+                          color: 'var(--dsw-alias-label-tertiary)',
+                          overflowWrap: 'anywhere',
+                        },
+                      },
+                      resource?.status === 'failed'
+                        ? t('openFailed').replace('{message}', failureText(resource?.failure))
+                        : t('connecting'),
+                    )
                     : h(SessionProvider, { session: value.reference }, renderSlot('sidebar.chat.conversation', {})),
                 ),
               )

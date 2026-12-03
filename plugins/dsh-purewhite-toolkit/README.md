@@ -224,6 +224,8 @@ bundle 里声明了一个 `agent-mode` Agent 预设（模式下拉里的「智�
 
 数据流：卡片 → 在主会话里执行 `/companion new <mode>` → 宿主 `startActivation({ provider: 'spawn', agentPreset: 'companion', label: 'companion-<mode>', delivery: 'caller' })` → 客户端从 `subagentCatalog` 的差值里拿到子会话 id → 打开 `dsh-resource://companion/session/<child>?parent=<main>&mode=<mode>`。对话本身复用宿主的 `sidebar.chat.conversation` 插槽，输入框、流式输出、停止都是现成的。
 
+这条资源在 `sessions.retain` 时必须带 `facets: { conversation: true }`：客户端的对话装配器只在「有引用持有 `conversation` facet」时才跟随这个会话的事件流，少了这一项，标签里就是一个没有消息、也没有输入框的空对话区（宿主自己的 `subagentchat` 侧边栏会话和 sidebar-right 的会话视图都带这个字段）。资源没就绪时标签体显示「正在打开陪伴会话…」，失败时显示失败原因，不再是一片空白。
+
 **限制**：
 
 - 新开一个陪伴终端会在主会话里留一行命令回执（和 `/plan`、`/compact` 同类）；要彻底消除需要改用自定义 HTTP 路由，本版没做。

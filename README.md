@@ -12,9 +12,10 @@
 | [dsh-auto-archive](plugins/dsh-auto-archive/) | 启动时归档闲置会话 | 自制 |
 | [superpowers-dsh](plugins/superpowers-dsh/SOURCE.md) | 技能与工作流：TDD、调试、计划、并行子代理、代码评审 | npm 0.5.0 |
 | [dsh-purewhite-toolkit](plugins/dsh-purewhite-toolkit/) | 自用工具集：machine_env、只读与智能体模式预设、技能懒加载、证据优先与写作规范注入 | 自制 |
-| [dsh-mnemon](plugins/dsh-mnemon/SOURCE.md) | 可插拔的上下文与记忆层：source、strategy 组合，带分层记忆与自演化技能 | npm 0.5.56 |
-| [dshmarket](plugins/dshmarket/SOURCE.md) | 插件市场：浏览、搜索、一键安装社区插件 | npm 1.85.0 |
-| [ds-harness-remote](plugins/ds-harness-remote/SOURCE.md) | P2P 端到端加密远程访问 DSH 工作区 | npm 0.6.8 |
+| [dsh-mnemon](plugins/dsh-mnemon/SOURCE.md) | 可插拔的上下文与记忆层：source、strategy 组合，带分层记忆与自演化技能 | npm 0.5.59 |
+| [dshmarket](plugins/dshmarket/SOURCE.md) | 插件市场：浏览、搜索、一键安装社区插件 | npm 1.85.2 |
+| [ds-harness-remote](plugins/ds-harness-remote/SOURCE.md) | P2P 端到端加密远程访问 DSH 工作区 | npm 0.6.9 |
+| [dsh-redo](plugins/dsh-redo/SOURCE.md) | 编辑或重试已发送的用户消息，原地重新生成 | npm 0.4.4 |
 | [yue2-studio-mcp](plugins/yue2-studio-mcp/) | 把本机 YuE2 Studio 的按钮接成 MCP 工具（`mcp__yue2__*`） | 自制 |
 
 `dsh-talk-map-local`（会话地图本地大改版 v0.1.23）于 2026-11-17 从仓库移除：本机现用源码在 `default-workspace\dsh-talk-map`，需要历史版本时从 git 历史取（移除前最后一个提交 `e817cef`）。
@@ -22,6 +23,8 @@
 2026-11-24：移除 `plugins/dsh-genui`、`plugins/dsh-memory-evolve` 两个只含来源记录的目录（本机均未安装）；新增 `plugins/dsh-mnemon`（npm 来源记录）与 `plugins/yue2-studio-mcp`（自制 bundle，源码入库）。`dsh-balance-strip`（npm 0.1.5，上游 github.com/CPHWQ/dsh-balance-strip）按需暂不入库；2026-11-25 核对本机 desktop profile 的依赖与 `node_modules`，已无此包。
 
 2026-11-28：`dsh-mnemon` 升到 0.5.56、`dshmarket` 升到 1.85.0、`ds-harness-remote` 升到 0.6.8；`dsh-purewhite-toolkit` 移除 `screenshot` 工具，`native/` 下的 C# helper 与 `scripts/build-helper.mjs`、`build/dshtool-capture.exe` 一并删除。
+
+2026-12-03：`dsh-mnemon` 升到 0.5.59、`dshmarket` 升到 1.85.2、`ds-harness-remote` 升到 0.6.9；补记 `plugins/dsh-redo`（npm 0.4.4，本机早已安装，之前仓库里没有任何记录）；`dsh-purewhite-toolkit` 的 `client.js`、`README.md`、`test/client-module.test.mjs` 同步本机版，补上陪伴会话标签的修复——`sessions.retain` 必须带 `facets: { conversation: true }`，少了它标签体里是一个没有消息、也没有输入框的空对话区，同时新增「正在打开陪伴会话…／陪伴会话没能打开」两条文案与 `failureText()`。
 
 ## 技能
 
