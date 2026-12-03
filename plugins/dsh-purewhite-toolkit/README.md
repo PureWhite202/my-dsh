@@ -222,9 +222,11 @@ bundle 里声明了一个 `agent-mode` Agent 预设（模式下拉里的「智�
 - **历史折叠栏**：工具条右侧「历史」，展开后只列每轮的问题与最终回答（倒序），长回答可展开全文。
 - **只读**：陪伴会话固定用新增的 `companion` Agent 预设——由只读预设精简而来，去掉派子会话、工作流、定时任务、目标、present、插件管理；`readonly-guard` 的 `preset` 列表里也加上了它，首轮照样钉成 `read-only` + `never`。
 
-数据流：卡片 → 在主会话里执行 `/companion new <mode>` → 宿主 `startActivation({ provider: 'spawn', agentPreset: 'companion', label: 'companion-<mode>', delivery: 'caller' })` → 客户端从 `subagentCatalog` 的差值里拿到子会话 id → 打开 `dsh-resource://companion/session/<child>?parent=<main>&mode=<mode>`。对话本身复用宿主的 `sidebar.chat.conversation` 插槽，输入框、流式输出、停止都是现成的。
+数据流：卡片 → 在主会话里执行 `/companion new <mode>` → 宿主 `startActivation({ provider: 'spawn', agentPreset: 'companion', label: 'companion-<mode>', delivery: 'caller' })` → 客户端从 `subagentCatalog` 的差值里拿到子会话 id → 打开 `dsh-resource://companion/session/<child>?parent=<main>&mode=<mode>`。对话区由插件自己在 `SessionProvider` 里直接渲染宿主的 `conversation.content` 工厂（`variant: 'embedded'`、`phase: 'active'`、`views` 固定成 Chat），输入框、流式输出、停止都是工厂给的。
 
-这条资源在 `sessions.retain` 时必须带 `facets: { conversation: true }`：客户端的对话装配器只在「有引用持有 `conversation` facet」时才跟随这个会话的事件流，少了这一项，标签里就是一个没有消息、也没有输入框的空对话区（宿主自己的 `subagentchat` 侧边栏会话和 sidebar-right 的会话视图都带这个字段）。资源没就绪时标签体显示「正在打开陪伴会话…」，失败时显示失败原因，不再是一片空白。
+不走宿主的 `sidebar.chat.conversation` 插槽：2026-12-03 那台机器上的运行态里，这个插槽的占用者列表是空的（`ui-subagent` 包加载了、会话面板的「子智能体」一节也在，但它注册侧边栏会话标签那段没生效），`renderSlot` 出来是空的，标签里一片空白。宿主自己的侧边栏会话面板内部也是直接调这个工厂的（`dsh-client-ui-subagent/src/client/sidebar-chat/index.tsx:239-256`），插件照同一份契约调即可。代价是这属于宿主内部工厂，DSH 升级换签名就得跟着改；工厂拿不到时会显示一句提示，不会留空白。
+
+这条资源在 `sessions.retain` 时必须带 `facets: { conversation: true }`：客户端的对话装配器只在「有引用持有 `conversation` facet」时才跟随这个会话的事件流，少了这一项，对话区里没有消息、也没有输入框（宿主自己的 `subagentchat` 侧边栏会话和 sidebar-right 的会话视图都带这个字段）。资源没就绪时标签体显示「正在打开陪伴会话…」，失败时显示失败原因。
 
 **限制**：
 

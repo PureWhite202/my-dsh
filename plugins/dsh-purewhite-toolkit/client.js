@@ -100,6 +100,7 @@ window.__ModuleLoader__.load({
       collapse: '收起',
       connecting: '正在打开陪伴会话…',
       openFailed: '陪伴会话没能打开：{message}',
+      noHostRenderer: '这个 DSH 版本没有可用的对话渲染工厂，标签里暂时显示不了对话。',
       'mode.badge.ask': '陪伴·询问',
       'mode.badge.plan': '陪伴·计划',
     }
@@ -122,6 +123,7 @@ window.__ModuleLoader__.load({
       collapse: 'Collapse',
       connecting: 'Opening the companion session…',
       openFailed: 'The companion session did not open: {message}',
+      noHostRenderer: 'This DSH build has no conversation renderer, so the transcript cannot be shown here.',
       'mode.badge.ask': 'Companion · Ask',
       'mode.badge.plan': 'Companion · Plan',
     }
@@ -810,11 +812,79 @@ window.__ModuleLoader__.load({
             }
 
             /**
-             * 标签体：工具条（模式徽标 + 历史入口）+ 历史折叠栏 + 宿主的对话渲染。
+             * 对话工厂的 `views` 位置：把视图固定成 Chat。
+             *
+             * 这次 `renderSlot` 由工厂自己的子插槽声明授权，和宿主 ui-subagent 里的
+             * FixedChatConversationView 是同一份契约。
+             *
+             * @param props 工厂本地组件的属性（带 renderSlot）。
+             * @returns `conversation.session` 的 Chat 视图节点。
+             */
+            function CompanionChatView(props) {
+              return props.renderSlot('conversation.session', { view: 'chat' })
+            }
+
+            /**
+             * 标签体里的对话：直接渲染宿主的 `conversation.content` 工厂。
+             *
+             * 不走 `sidebar.chat.conversation` 插槽：这个运行环境里那个插槽没有占用者
+             * （宿主 ui-subagent 那段注册没生效），`renderSlot` 出来是空的，标签里就是
+             * 一片空白。宿主自己的侧边栏会话面板内部也是直接调这个工厂的
+             * （dsh-client-ui-subagent/src/client/sidebar-chat/index.tsx:239-256），
+             * 在插件这边直接调能拿到同一套对话渲染、输入框和流式输出。
+             *
+             * @param props `{ renderFactorySlot, t }`。
+             * @returns 对话节点（工厂没注册时退化成一句提示）。
+             */
+            function CompanionConversation({ renderFactorySlot, t }) {
+              return h(
+                'div',
+                { style: { flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column' } },
+                renderFactorySlot(
+                  'conversation.content',
+                  {
+                    variant: 'embedded',
+                    // 陪伴子会话建出来就带一轮握手消息，不会是「空白新会话」，
+                    // 所以固定 active：不显示 Hero 和工作区选择。
+                    phase: 'active',
+                    hero: false,
+                    onWorkspaceSelected: (workspaceId, adopt) => {
+                      try {
+                        const uiWorkspace = service('uiWorkspace')
+                        if (uiWorkspace !== undefined && typeof uiWorkspace.openWorkspace === 'function') {
+                          void uiWorkspace.openWorkspace(workspaceId, adopt)
+                        }
+                      } catch {
+                        // 拿不到工作区服务就只忽略这次跳转，不影响对话本身。
+                      }
+                    },
+                  },
+                  {
+                    slots: { views: CompanionChatView },
+                    fallback: h(
+                      'p',
+                      {
+                        style: {
+                          margin: 0,
+                          padding: '12px 14px',
+                          fontSize: 12,
+                          lineHeight: '18px',
+                          color: 'var(--dsw-alias-label-tertiary)',
+                        },
+                      },
+                      t('noHostRenderer'),
+                    ),
+                  },
+                ),
+              )
+            }
+
+            /**
+             * 标签体：工具条（模式徽标 + 历史入口）+ 历史折叠栏 + 对话。
              * @param props 插槽标准属性。
              * @returns 标签节点。
              */
-            function CompanionTab({ useTabInfo, useResource, useSessions, SessionProvider, renderSlot, t }) {
+            function CompanionTab({ useTabInfo, useResource, useSessions, SessionProvider, renderFactorySlot, t }) {
               const { tab } = useTabInfo()
               const parsed = parseCompanionAddress(tab.contentId)
               const resource = useResource(tab.contentId)
@@ -906,7 +976,11 @@ window.__ModuleLoader__.load({
                         ? t('openFailed').replace('{message}', failureText(resource?.failure))
                         : t('connecting'),
                     )
-                    : h(SessionProvider, { session: value.reference }, renderSlot('sidebar.chat.conversation', {})),
+                    : h(
+                      SessionProvider,
+                      { session: value.reference },
+                      h(CompanionConversation, { renderFactorySlot, t }),
+                    ),
                 ),
               )
             }

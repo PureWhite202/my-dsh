@@ -485,27 +485,85 @@ function companionTab() {
 }
 
 tests.push({
-  name: '标签体：资源就绪后交给宿主对话渲染',
+  name: '标签体：拿到引用后用宿主的 conversation.content 工厂渲染',
   run() {
     const component = companionTab()
     const reference = { sessionId: 'C-1' }
     const provider = (props) => props.children
-    const conversation = { type: 'conversation' }
+    const calls = []
+    const factoryNode = { type: 'factory-outlet' }
     const tree = component({
       t: (key) => key,
       useTabInfo: () => ({ tab: { contentId: 'dsh-resource://companion/session/C-1?parent=P-1&mode=ask' } }),
       useResource: () => ({ status: 'live', value: { reference, childSessionId: 'C-1' } }),
       SessionProvider: provider,
-      renderSlot: () => conversation,
+      renderFactorySlot(name, props, options) {
+        calls.push({ name, props, options })
+        return factoryNode
+      },
+      renderSlot() {
+        throw new Error('不应再借 sidebar.chat.conversation')
+      },
       useSessions: () => undefined,
     })
+
     const holders = []
     collectNodes(tree, (node) => {
       if (node.type === provider) holders.push(node)
     })
     assert.equal(holders.length, 1, '应渲染一个 SessionProvider')
     assert.equal(holders[0].props.session, reference, 'SessionProvider 应收到 retain 出来的引用')
-    assert.deepEqual(holders[0].children, [conversation], 'SessionProvider 里应是宿主的 sidebar.chat.conversation')
+
+    const conversation = holders[0].children[0]
+    assert.equal(typeof conversation.type, 'function', 'SessionProvider 里应是插件自己的对话组件')
+    const rendered = conversation.type(conversation.props)
+    assert.equal(rendered.type, 'div')
+
+    assert.equal(calls.length, 1)
+    assert.equal(calls[0].name, 'conversation.content')
+    assert.equal(calls[0].props.variant, 'embedded')
+    assert.equal(calls[0].props.phase, 'active')
+    assert.equal(calls[0].props.hero, false)
+    assert.equal(typeof calls[0].props.onWorkspaceSelected, 'function')
+    assert.equal(typeof calls[0].options.slots.views, 'function')
+    assert.ok(calls[0].options.fallback !== undefined, '工厂缺失时要有提示，不能留空白')
+  },
+})
+
+tests.push({
+  name: '对话视图固定成 Chat',
+  run() {
+    const component = companionTab()
+    const provider = (props) => props.children
+    let views
+    const tree = component({
+      t: (key) => key,
+      useTabInfo: () => ({ tab: { contentId: 'dsh-resource://companion/session/C-1?parent=P-1&mode=ask' } }),
+      useResource: () => ({ status: 'live', value: { reference: {}, childSessionId: 'C-1' } }),
+      SessionProvider: provider,
+      renderFactorySlot(_name, _props, options) {
+        views = options.slots.views
+        return null
+      },
+      useSessions: () => undefined,
+    })
+
+    const holders = []
+    collectNodes(tree, (node) => {
+      if (node.type === provider) holders.push(node)
+    })
+    const conversation = holders[0].children[0]
+    conversation.type(conversation.props)
+
+    const calls = []
+    const node = views({
+      renderSlot(key, props) {
+        calls.push({ key, props })
+        return { type: 'session-view' }
+      },
+    })
+    assert.deepEqual(calls, [{ key: 'conversation.session', props: { view: 'chat' } }])
+    assert.deepEqual(node, { type: 'session-view' })
   },
 })
 

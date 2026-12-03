@@ -8,7 +8,7 @@
 
 | 目录 | 做什么 | 来源 |
 | --- | --- | --- |
-| [dsh-turn-chime](plugins/dsh-turn-chime/) | 一轮结束、模型反问时各响一声 | 自制 |
+| [dsh-turn-chime](plugins/dsh-turn-chime/) | 一轮结束、模型反问时各响一声；Windows 上结束音同时闪任务栏并保持高亮 | 自制 |
 | [dsh-auto-archive](plugins/dsh-auto-archive/) | 启动时归档闲置会话 | 自制 |
 | [superpowers-dsh](plugins/superpowers-dsh/SOURCE.md) | 技能与工作流：TDD、调试、计划、并行子代理、代码评审 | npm 0.5.0 |
 | [dsh-purewhite-toolkit](plugins/dsh-purewhite-toolkit/) | 自用工具集：machine_env、只读与智能体模式预设、技能懒加载、证据优先与写作规范注入 | 自制 |
@@ -28,6 +28,8 @@
 2026-12-03：`dsh-mnemon` 升到 0.5.59、`dshmarket` 升到 1.85.2、`ds-harness-remote` 升到 0.6.9；补记 `plugins/dsh-redo`（npm 0.4.4，本机早已安装，之前仓库里没有任何记录）；`dsh-purewhite-toolkit` 的 `client.js`、`README.md`、`test/client-module.test.mjs` 同步本机版，补上陪伴会话标签的修复——`sessions.retain` 必须带 `facets: { conversation: true }`，少了它标签体里是一个没有消息、也没有输入框的空对话区，同时新增「正在打开陪伴会话…／陪伴会话没能打开」两条文案与 `failureText()`。
 
 2026-12-04：补记 `plugins/dsh-direct-human-style`（npm 0.2.1，本机 2026-12-04 04:17 装进 desktop profile，此前仓库里没有任何记录）；README 补 `music-studio` 懒加载技能说明；`config/AGENTS.md` 同步本机版，把「只提问时不要改代码」重写成「默认为提问，没有明确指令就不动手」，从 2 行扩到 7 行。
+
+2026-12-04（续）：`dsh-turn-chime` 升到 0.2.0，结束音响的同一刻闪 Windows 任务栏并保持高亮到点回窗口，新增 `assets/flash-taskbar.cs`、`assets/build-flash-exe.ps1`、`assets/flash-taskbar.ps1`，配置项 `highlight`、`flashCount`、`flashProcess`、`flashCommand`，测试补三例（提问音不闪、结束音闪、`highlight=false` 不闪）；`dsh-purewhite-toolkit` 的陪伴会话标签体改用宿主 `conversation.content` 工厂直接渲染，不再借 `sidebar.chat.conversation` 插槽——2026-12-03 那台机器的运行态里这个插槽没有占用者，`renderSlot` 出来是空的，标签里一片空白；`client.js`、`README.md`、`test/client-module.test.mjs` 同步本机版。
 
 ## 技能
 

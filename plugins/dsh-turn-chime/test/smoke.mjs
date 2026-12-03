@@ -6,16 +6,20 @@ import { existsSync, rmSync, readFileSync } from 'node:fs'
 import { setTimeout as sleep } from 'node:timers/promises'
 
 const marker = 'C:\\Users\\Administrator\\.dsh\\cache\\turn-chime-test.txt'
+const flashMarker = 'C:\\Users\\Administrator\\.dsh\\cache\\turn-chime-flash.txt'
 const baseConfig = {
   // 走 shell 执行，重定向路径不能带空格。
   command: `echo chime >> ${marker}`,
   debug: true,
   debounceMs: 0,
+  // 默认不接管任务栏：每个用例单独打开，避免测试时真的闪 DSH 窗口。
+  highlight: false,
 }
 
 if (existsSync(marker)) rmSync(marker)
 
 const chimeCount = () => existsSync(marker) ? readFileSync(marker, 'utf8').trim().split(/\r?\n/).length : 0
+const flashCount = () => existsSync(flashMarker) ? readFileSync(flashMarker, 'utf8').trim().split(/\r?\n/).filter(Boolean).length : 0
 
 /** 起一个独立插件实例，返回事件上下文与日志。 */
 const boot = (config = {}) => {
@@ -187,7 +191,7 @@ const runAsk = async (ctx, session, name = 'ask_user_question') => {
   const sounds = []
   const ctx = new Context()
   ctx.logger = { info: (m) => sounds.push(m), warn: (m) => sounds.push(m) }
-  apply(ctx.extend(), { command: baseConfig.command, debug: true, debounceMs: 0 })
+  apply(ctx.extend(), { command: baseConfig.command, debug: true, debounceMs: 0, highlight: false })
   rmSync(marker, { force: true })
   const session = rootSession()
   ctx.emit('session/event', session, humanPrompt())
@@ -203,11 +207,30 @@ const runAsk = async (ctx, session, name = 'ask_user_question') => {
   const numLogs = []
   const ctx = new Context()
   ctx.logger = { info: (m) => numLogs.push(m), warn: (m) => numLogs.push(m) }
-  apply(ctx.extend(), { sound: 2, command: baseConfig.command, debug: true, debounceMs: 0 })
+  apply(ctx.extend(), { sound: 2, command: baseConfig.command, debug: true, debounceMs: 0, highlight: false })
   const session = rootSession()
   ctx.emit('session/event', session, humanPrompt())
   await runEnd(ctx, session)
   check('数字配置 sound: 2', 1, numLogs.some((s) => s.includes('2.wav')) ? 1 : 0)
+}
+
+// 任务栏闪烁：只跟结束音走，提问音不闪；highlight:false 时完全不闪
+{
+  rmSync(flashMarker, { force: true })
+  const { ctx } = boot({ highlight: true, flashCommand: `echo flash >> ${flashMarker}` })
+  const session = rootSession()
+  ctx.emit('session/event', session, humanPrompt())
+  await runAsk(ctx, session)
+  check('提问音不触发任务栏闪烁', 0, flashCount())
+  await runEnd(ctx, session)
+  check('结束音触发任务栏闪烁', 1, flashCount())
+
+  rmSync(flashMarker, { force: true })
+  const off = boot({ highlight: false, flashCommand: `echo flash >> ${flashMarker}` })
+  const offSession = rootSession()
+  off.ctx.emit('session/event', offSession, humanPrompt())
+  await runEnd(off.ctx, offSession)
+  check('highlight=false 不闪', 0, flashCount())
 }
 
 // 去抖：两个真人会话几乎同时结束只响一次

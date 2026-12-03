@@ -16,10 +16,19 @@
  *
  * 播放走独立进程（Windows 上是 `powershell.exe` + `System.Media.SoundPlayer`），
  * 不阻塞宿主事件循环。
+ *
+ * 结束音同时闪任务栏按钮（Windows 限定）：
+ *   - 和音效同一个触发点、同一份去抖，不额外判断；
+ *   - `FlashWindowEx(FLASHW_ALL, count)` 闪几次后，系统让按钮保持强调色高亮，
+ *     直到窗口被激活——这就是「保持高亮」，不需要进程常驻；
+ *   - 窗口隐藏到托盘（IsWindowVisible=false）或已经在前台时不闪，由脚本自己判断；
+ *   - 常规路径跑预编译的 `flash-taskbar.exe`（约 120ms），
+ *     exe 没就绪时退回 `assets/flash-taskbar.ps1`（约 1.5s）。
  */
 
 import { spawn } from 'node:child_process'
-import { existsSync } from 'node:fs'
+import { existsSync, statSync } from 'node:fs'
+import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
@@ -28,6 +37,24 @@ export const name = 'dsh-turn-chime'
 
 /** 插件自带音效所在目录。 */
 const ASSETS = fileURLToPath(new URL('./assets/', import.meta.url))
+
+/** 任务栏闪烁的兜底脚本；Windows 上由 powershell 执行。 */
+const FLASH_SCRIPT = fileURLToPath(new URL('./assets/flash-taskbar.ps1', import.meta.url))
+
+/** 把 `flash-taskbar.cs` 编译成 exe 的预热脚本。 */
+const FLASH_BUILD_SCRIPT = fileURLToPath(new URL('./assets/build-flash-exe.ps1', import.meta.url))
+
+/** C# 源码；用来判断缓存 exe 是否过期。 */
+const FLASH_SOURCE = fileURLToPath(new URL('./assets/flash-taskbar.cs', import.meta.url))
+
+/** 预编译闪烁程序的文件名。 */
+const FLASH_EXE_NAME = 'flash-taskbar.exe'
+
+/** 默认闪烁次数：约 3 秒，闪完由系统保持高亮。 */
+const DEFAULT_FLASH_COUNT = 6
+
+/** 默认窗口所属进程名，和 DSH 桌面版一致。 */
+const DEFAULT_FLASH_PROCESS = 'DeepSeek Harness'
 
 /** 内置音效名 → 文件名。只有两个：1 = 结束（下行），2 = 提问（上行）。 */
 const BUILTIN_SOUNDS = new Map([
@@ -72,6 +99,16 @@ export function apply(ctx, config = {}) {
     }, 900)
     timer.unref?.()
   }
+
+  // 后台预热任务栏闪烁 exe，让第一次提示就走 120ms 的快路径；失败无声。
+  const warmTimer = setTimeout(() => {
+    try {
+      warmFlashHelper(ctx, options)
+    } catch {
+      // 预热失败不影响功能：highlight() 会退回 PowerShell 脚本。
+    }
+  }, 400)
+  warmTimer.unref?.()
 
   /**
    * 会话是否出现过主页客户端的真人消息。
@@ -132,7 +169,7 @@ export function apply(ctx, config = {}) {
       lastTurnChimeAt = now
 
       const sound = kind === 'error' && options.errorSound ? options.errorSound : options.sound
-      chime(ctx, options, kind, sound, session)
+      chime(ctx, options, kind, sound, session, { flash: true })
     } catch (error) {
       // 提示音不能反过来把会话搞坏。
       ctx.logger?.warn?.(`dsh-turn-chime: chime failed: ${error?.message ?? error}`)
@@ -206,13 +243,134 @@ function isRootSession(session) {
  * @param label 触发原因，例如 `completed` 或 `ask:ask_user_question`。
  * @param sound 音效文件路径或自定义命令。
  * @param session 当前会话，仅用于日志。
+ * @param behavior 额外行为：`flash` 为 true 时同时闪任务栏（只有结束音传）。
  */
-function chime(ctx, options, label, sound, session) {
+function chime(ctx, options, label, sound, session, { flash = false } = {}) {
   if (options.debug) {
     ctx.logger?.info?.(`dsh-turn-chime: ${label} → ${sound} (session ${session?.id ?? '?'})`)
   }
   if (!play(sound, options.command, options.volume)) {
     ctx.logger?.warn?.(`dsh-turn-chime: 音效文件不存在，跳过播放: ${sound}`)
+  }
+  if (flash) highlight(ctx, options, session)
+}
+
+/**
+ * 闪任务栏按钮，闪完由系统保持高亮直到窗口激活。
+ * 独立于音效：音频文件缺失不影响提示，脚本自己判断托盘隐藏/前台两种情况。
+ * @param ctx Cordis 上下文（取 logger）。
+ * @param options 归一化后的配置。
+ * @param session 当前会话，仅用于日志。
+ */
+function highlight(ctx, options, session) {
+  if (!options.highlight) return
+
+  if (options.flashCommand) {
+    runQuiet({ file: options.flashCommand, args: [], shell: true })
+    return
+  }
+
+  if (process.platform !== 'win32') return
+
+  // 快路径：预编译 exe，启动约 120ms，和提示音基本同步。
+  const exe = flashExePath()
+  if (exe && existsSync(exe)) {
+    if (options.debug) {
+      ctx.logger?.info?.(
+        `dsh-turn-chime: flash exe x${options.flashCount} (session ${session?.id ?? '?'})`,
+      )
+    }
+    runQuiet({ file: exe, args: [options.flashProcess, String(options.flashCount)] })
+    return
+  }
+
+  // 兜底：命令行编译并执行，约 1.5 秒；只在 exe 还没预热好时出现。
+  if (!existsSync(FLASH_SCRIPT)) {
+    ctx.logger?.warn?.(`dsh-turn-chime: 闪烁脚本不存在，跳过: ${FLASH_SCRIPT}`)
+    return
+  }
+
+  if (options.debug) {
+    ctx.logger?.info?.(
+      `dsh-turn-chime: flash ps1 ${options.flashProcess} x${options.flashCount} (session ${session?.id ?? '?'})`,
+    )
+  }
+
+  // 同音效：不能 detached，脱离进程组的 powershell 会空转退出（Windows 实测）。
+  runQuiet({
+    file: 'powershell.exe',
+    args: [
+      '-NoProfile',
+      '-NonInteractive',
+      '-WindowStyle',
+      'Hidden',
+      '-ExecutionPolicy',
+      'Bypass',
+      '-File',
+      FLASH_SCRIPT,
+      '-ProcessName',
+      options.flashProcess,
+      '-Count',
+      String(options.flashCount),
+    ],
+  }, { detached: false })
+}
+
+/**
+ * 预编译 exe 的绝对路径：`%TEMP%\dsh-turn-chime\flash-taskbar.exe`。
+ * @returns 路径；拿不到临时目录时返回 null。
+ */
+function flashExePath() {
+  try {
+    return join(tmpdir(), 'dsh-turn-chime', FLASH_EXE_NAME)
+  } catch {
+    return null
+  }
+}
+
+/**
+ * 后台把 `flash-taskbar.cs` 编译成 exe，之后提示走快路径。
+ * 已是最新（exe 比源码新）时直接返回，不重复编译。
+ * @param ctx Cordis 上下文（取 logger）。
+ * @param options 归一化后的配置（读 debug）。
+ */
+function warmFlashHelper(ctx, options) {
+  if (process.platform !== 'win32') return
+  if (!options.highlight || options.flashCommand) return
+  if (!existsSync(FLASH_BUILD_SCRIPT) || !existsSync(FLASH_SOURCE)) return
+
+  const exe = flashExePath()
+  if (!exe) return
+
+  if (existsSync(exe)) {
+    try {
+      if (statSync(exe).mtimeMs >= statSync(FLASH_SOURCE).mtimeMs) return
+    } catch {
+      // 读不到时间戳就重新编译。
+    }
+  }
+
+  if (options.debug) {
+    ctx.logger?.info?.('dsh-turn-chime: 预热 flash-taskbar.exe')
+  }
+
+  // 编译一次约 1.8 秒，后台进行，不等结果；失败不提示，触发时退回 PowerShell 脚本。
+  try {
+    const child = spawn('powershell.exe', [
+      '-NoProfile',
+      '-NonInteractive',
+      '-WindowStyle',
+      'Hidden',
+      '-ExecutionPolicy',
+      'Bypass',
+      '-File',
+      FLASH_BUILD_SCRIPT,
+      '-OutDir',
+      join(tmpdir(), 'dsh-turn-chime'),
+    ], { stdio: 'ignore', windowsHide: true })
+    child.on('error', () => {})
+  } catch {
+    // 预热失败不影响功能。
   }
 }
 
@@ -223,6 +381,7 @@ function chime(ctx, options, label, sound, session) {
  */
 function resolveConfig(config) {
   const sound = resolveSound(config.sound, resolveSound(DEFAULT_SOUND))
+  const flashCount = Number(config.flashCount)
   return {
     enabled: config.enabled !== false,
     sound,
@@ -244,6 +403,16 @@ function resolveConfig(config) {
     announce: config.announce === true,
     debug: config.debug === true,
     command: typeof config.command === 'string' && config.command.trim() ? config.command : null,
+    highlight: config.highlight !== false,
+    flashCount: config.flashCount === undefined || !Number.isFinite(flashCount)
+      ? DEFAULT_FLASH_COUNT
+      : Math.min(20, Math.max(1, Math.round(flashCount))),
+    flashProcess: typeof config.flashProcess === 'string' && config.flashProcess.trim()
+      ? config.flashProcess.trim()
+      : DEFAULT_FLASH_PROCESS,
+    flashCommand: typeof config.flashCommand === 'string' && config.flashCommand.trim()
+      ? config.flashCommand
+      : null,
   }
 }
 

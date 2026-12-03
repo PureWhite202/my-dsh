@@ -1,9 +1,9 @@
 {
   "name": "dsh-turn-chime",
-  "version": "0.1.2",
+  "version": "0.2.0",
   "private": true,
   "type": "module",
-  "description": "DSH 插件：只在主页主对话的真人轮次结束或提问时播放提示音，跳过子代理与自动轮次",
+  "description": "DSH 插件：只在主页主对话的真人轮次结束或提问时播放提示音，结束时闪任务栏并保持高亮；跳过子代理与自动轮次",
   "main": "index.js",
   "exports": {
     ".": "./index.js",

@@ -15,6 +15,10 @@
       #   askSound: 2            # 模型问你（ask_user_question / exit_plan_mode）时响这个；false 关闭提问音
       #   askTools: [ask_user_question, exit_plan_mode]   # 哪些工具调用算「在问你」
       #   volume: 85             # 0–100，只对非 wav 生效（wav 跟随系统音量）
+      #   highlight: true        # 结束音同时闪任务栏按钮（Windows）；闪完保持高亮到点回窗口
+      #   flashCount: 6          # 闪烁次数 1–20
+      #   flashProcess: 'DeepSeek Harness'   # 拥有主窗口的进程名，一般不用改
+      #   flashCommand: ''       # 调试用：填了就不再调任务栏，改跑这条命令
       #   skipSubagents: true
       #   debounceMs: 800        # 结束音、提问音各自去抖
       #   debug: false

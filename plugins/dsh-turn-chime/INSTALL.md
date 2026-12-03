@@ -11,6 +11,17 @@
 
 子代理会话、纯模型自测、定时任务、后台作业等没有主页真人消息的会话不响；长任务被后台通知续跑后结束，也按这个会话算。启动 announce 默认也关。
 
+## 任务栏闪烁
+
+结束音响的同一刻，Windows 上会闪 DSH 的任务栏按钮：闪 `flashCount` 次（默认 6 次，约 3 秒），然后按钮保持强调色高亮，直到你把窗口点回前台。
+
+- 提问音不闪，只有一轮对话结束才闪；
+- 窗口已经在前台时不闪——你正看着，不需要提示；
+- 窗口隐藏到托盘时不闪，也不做任何其他提示；最小化到任务栏时照常闪；
+- 只对 Windows 生效，其他平台自动跳过。
+
+实现上用一个预编译的小 exe（`assets/flash-taskbar.cs`）直接调 `FlashWindowEx`，启动约 120ms，和提示音基本同步。exe 在插件加载时后台编译到 `%TEMP%\dsh-turn-chime\flash-taskbar.exe`；还没编译好时退回 `assets/flash-taskbar.ps1`（约 1.5 秒，慢但不丢功能）。
+
 ## 安装
 
 profile 目录 `~/.dsh/profiles/desktop`，两处改动：
@@ -54,6 +65,10 @@ profile 目录 `~/.dsh/profiles/desktop`，两处改动：
 | `debounceMs` | `800` | 去抖窗口，毫秒；结束音和提问音各自计时 |
 | `debug` | `false` | 每次响之前往宿主日志写一行，带触发原因和音效路径 |
 | `command` | `null` | 自定义播放命令；填了就不再走内置播放器 |
+| `highlight` | `true` | 结束音同时闪任务栏按钮；`false` 只响不闪 |
+| `flashCount` | `6` | 闪烁次数，1–20；闪完由系统保持高亮 |
+| `flashProcess` | `DeepSeek Harness` | 拥有主窗口的进程名；换了 DSH 桌面版进程名才需要改 |
+| `flashCommand` | `null` | 调试用：填了就不再调任务栏，改跑这条命令 |
 
 ## 音效
 
