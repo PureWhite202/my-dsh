@@ -283,8 +283,15 @@ tests.push({
   run() {
     const { companionAddress, parseCompanionAddress } = internals()
     const address = companionAddress('P 1', 'S-1 2', 'plan')
-    assert.equal(address, 'dsh-resource://companion/session/S-1%202?parent=P%201&mode=plan')
-    assert.deepEqual(parseCompanionAddress(address), { parentSessionId: 'P 1', childSessionId: 'S-1 2', mode: 'plan' })
+    assert.equal(address, 'dsh-resource://companion/session/S-1%202?parent=P%201&mode=plan&kind=session')
+    assert.deepEqual(parseCompanionAddress(address), {
+      parentSessionId: 'P 1', childSessionId: 'S-1 2', mode: 'plan', kind: 'session',
+    })
+
+    const legacy = companionAddress('P 1', 'S-1 2', 'ask', 'subagent')
+    assert.equal(legacy, 'dsh-resource://companion/session/S-1%202?parent=P%201&mode=ask')
+    assert.equal(parseCompanionAddress(legacy).kind, 'subagent', '没有 kind 的是老式子会话')
+
     assert.equal(parseCompanionAddress('dsh-resource://companion/session/x?mode=ask'), undefined, '缺 parent 算非法')
     assert.equal(parseCompanionAddress('dsh-resource://companion/session/x?parent=p&mode=fast'), undefined)
     assert.equal(parseCompanionAddress('dsh-resource://subagentchat/session/x?parent=p&mode=ask'), undefined)
@@ -315,7 +322,7 @@ tests.push({
 })
 
 tests.push({
-  name: '陪伴资源 retain 必须声明 conversation facet',
+  name: '陪伴资源 retain：独立会话按会话 id 保留，且声明 conversation facet',
   async run() {
     const calls = []
     const { resources } = runApply({
@@ -333,7 +340,7 @@ tests.push({
 
     const controller = new AbortController()
     const iterator = provider.open(
-      'dsh-resource://companion/session/C-1?parent=P-1&mode=ask',
+      'dsh-resource://companion/session/C-1?parent=P-1&mode=ask&kind=session',
       { signal: controller.signal },
     )[Symbol.asyncIterator]()
     const first = await iterator.next()
@@ -342,11 +349,37 @@ tests.push({
     assert.equal(first.done, false)
     assert.equal(first.value.ok, true)
     assert.equal(first.value.value.childSessionId, 'C-1')
-    assert.deepEqual(calls[0].target, { parentSessionId: 'P-1', childSessionId: 'C-1', mode: 'continuable' })
+    assert.equal(calls[0].target, 'C-1', '独立会话直接按 id 保留')
     assert.equal(calls[0].options.source, 'companionTab')
     // 客户端对话装配器只在有人 retain 了 conversation facet 时才跟随事件流；
     // 少了它，标签体里会是一个没有消息也没有输入框的空对话区。
     assert.deepEqual(calls[0].options.facets, { conversation: true })
+  },
+})
+
+tests.push({
+  name: '陪伴资源 retain：老式子会话地址按父会话地址保留',
+  async run() {
+    const calls = []
+    const { resources } = runApply({
+      sessions: {
+        list: { getSnapshot: () => ({ byId: {}, projectionsBySession: {} }) },
+        retain(target, options) {
+          calls.push({ target, options })
+          return { release() {} }
+        },
+        refreshProjections: async () => undefined,
+      },
+    })
+    const controller = new AbortController()
+    const iterator = resources[0].open(
+      'dsh-resource://companion/session/C-1?parent=P-1&mode=ask',
+      { signal: controller.signal },
+    )[Symbol.asyncIterator]()
+    await iterator.next()
+    await iterator.return()
+
+    assert.deepEqual(calls[0].target, { parentSessionId: 'P-1', childSessionId: 'C-1', mode: 'continuable' })
   },
 })
 

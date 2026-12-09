@@ -90,7 +90,7 @@ window.__ModuleLoader__.load({
       creating: '创建中…',
       failed: '没能新建陪伴终端：{message}',
       commandFailed: '命令没有执行成功：/companion 可能没加载。',
-      timeout: '8 秒内没等到新会话出现：它可能已经建好，只是没拿到 id。去主会话的子智能体列表里找一下，或重试。',
+      timeout: '8 秒内没等到新会话出现：它可能已经建好，只是没拿到 id。去会话列表里看最新一条，或重试。',
       retry: '重试',
       noSession: '先打开一个会话，陪伴终端要挂在这个会话上。',
       noChannel: '当前界面拿不到命令通道，无法新建陪伴终端。',
@@ -113,7 +113,7 @@ window.__ModuleLoader__.load({
       creating: 'Creating…',
       failed: 'Could not start the companion terminal: {message}',
       commandFailed: 'The command did not run; /companion may not be loaded.',
-      timeout: 'No new session appeared within 8s; it may exist without an id being captured. Check the subagent list, or retry.',
+      timeout: 'No new session appeared within 8s; it may exist without an id being captured. Check the newest session in the list, or retry.',
       retry: 'Retry',
       noSession: 'Open a session first: the companion terminal attaches to it.',
       noChannel: 'The command channel is unavailable in this client.',
@@ -131,11 +131,12 @@ window.__ModuleLoader__.load({
     /**
      * 解析陪伴终端标签的地址。
      *
-     * 地址形如 `dsh-resource://companion/session/<child>?parent=<main>&mode=plan|ask`：
-     * 父会话 id 必须带上，客户端 retain 子会话时要按直接父会话地址。
+     * 地址形如 `dsh-resource://companion/session/<child>?parent=<main>&mode=plan|ask&kind=session`：
+     * `kind=session` 表示这是一个独立的普通会话（2026-12 之后的新形态），按会话 id
+     * retain；没有 `kind` 的是老式子会话，要按直接父会话地址 retain。
      *
      * @param value 候选地址。
-     * @returns `{ parentSessionId, childSessionId, mode }`；不是陪伴终端地址时 undefined。
+     * @returns `{ parentSessionId, childSessionId, mode, kind }`；不是陪伴终端地址时 undefined。
      */
     function parseCompanionAddress(value) {
       let url
@@ -151,6 +152,8 @@ window.__ModuleLoader__.load({
       const mode = url.searchParams.get('mode')
       if (typeof parentSessionId !== 'string' || parentSessionId === '') return undefined
       if (COMPANION_MODES.includes(mode) === false) return undefined
+      const rawKind = url.searchParams.get('kind')
+      const kind = rawKind === 'session' ? 'session' : 'subagent'
       let childSessionId
       try {
         childSessionId = decodeURIComponent(parts[1])
@@ -158,19 +161,21 @@ window.__ModuleLoader__.load({
         return undefined
       }
       if (childSessionId === '') return undefined
-      return { parentSessionId, childSessionId, mode }
+      return { parentSessionId, childSessionId, mode, kind }
     }
 
     /**
      * 拼陪伴终端标签的地址。
      * @param parentSessionId 主会话 id。
-     * @param childSessionId 陪伴子会话 id。
+     * @param childSessionId 陪伴会话 id。
      * @param mode `'plan'` 或 `'ask'`。
+     * @param kind `'session'`（独立会话，默认）或 `'subagent'`（老式子会话）。
      * @returns `dsh-resource://companion/session/...` 地址。
      */
-    function companionAddress(parentSessionId, childSessionId, mode) {
-      return `${COMPANION_PREFIX}${encodeURIComponent(childSessionId)}`
+    function companionAddress(parentSessionId, childSessionId, mode, kind = 'session') {
+      const base = `${COMPANION_PREFIX}${encodeURIComponent(childSessionId)}`
         + `?parent=${encodeURIComponent(parentSessionId)}&mode=${encodeURIComponent(mode)}`
+      return kind === 'subagent' ? base : `${base}&kind=session`
     }
 
     /** 等 signal abort；已经 abort 时立刻返回。 */
@@ -183,7 +188,11 @@ window.__ModuleLoader__.load({
     }
 
     /**
-     * 陪伴终端的资源协议：标签打开期间持有一份子会话引用。
+     * 陪伴终端的资源协议：标签打开期间持有一份会话引用。
+     *
+     * 新形态（`kind=session`）是普通会话，按会话 id retain；老式子会话要按
+     * 直接父会话地址 retain，两种都保留，老标签还能打开。
+     *
      * @param sessions 客户端会话服务。
      * @returns `ctx.resources.register` 需要的 provider。
      */
@@ -195,12 +204,15 @@ window.__ModuleLoader__.load({
           if (parsed === undefined) throw new Error(`companion: invalid resource address "${address}"`)
           const signal = options?.signal
           if (signal?.aborted === true) return
+          const target = parsed.kind === 'session'
+            ? parsed.childSessionId
+            : {
+                parentSessionId: parsed.parentSessionId,
+                childSessionId: parsed.childSessionId,
+                mode: 'continuable',
+              }
           const reference = sessions.retain(
-            {
-              parentSessionId: parsed.parentSessionId,
-              childSessionId: parsed.childSessionId,
-              mode: 'continuable',
-            },
+            target,
             // 必须声明 conversation 这个 facet：客户端对话装配器只在「有引用持有
             // conversation facet」时才跟随会话的事件流（见 dsh-client-ui-conversation
             // 的 conversation/assembly.ts 的 follow()），少了它标签体里就是一个没有
@@ -533,26 +545,29 @@ window.__ModuleLoader__.load({
 
         const sleep = (ms) => new Promise((resolve) => { setTimeout(resolve, ms) })
 
-        /** 读主会话当前的 subagentCatalog 行。 */
-        const catalogEntries = async (sessions, parentId) => {
+        /** 读主会话当前的 companionLinks 行（新式陪伴会话的登记表）。 */
+        const linkEntries = async (sessions, parentId) => {
           try {
             await sessions.refreshProjections?.(parentId)
           } catch {
             // 刷不出来就按空处理，调用方自己超时。
           }
           const state = sessions.list?.getSnapshot?.()
-          const entries = state?.projectionsBySession?.[parentId]?.values?.subagentCatalog
-          return Array.isArray(entries) ? entries : []
+          const values = state?.projectionsBySession?.[parentId]?.values
+          const items = values?.companionLinks?.items
+          return Array.isArray(items) ? items : []
         }
 
-        /** 等新建的陪伴子会话出现在父会话的 catalog 里。 */
-        const pollChild = async (sessions, parentId, before, label, deadlineMs = 8000) => {
+        /** 等新会话出现在主会话的 companionLinks 里。 */
+        const pollLink = async (sessions, parentId, before, mode, deadlineMs = 8000) => {
           const started = Date.now()
           while (Date.now() - started < deadlineMs) {
-            const entries = await catalogEntries(sessions, parentId)
-            const hit = entries.find((entry) => entry !== null && typeof entry === 'object'
-              && entry.label === label && !before.has(entry.id))
-            if (hit !== undefined) return hit.id
+            const items = await linkEntries(sessions, parentId)
+            const hit = items.find((item) => item !== null && typeof item === 'object'
+              && typeof item.childSessionId === 'string' && item.childSessionId !== ''
+              && !before.has(item.childSessionId)
+              && (item.mode === null || item.mode === undefined || item.mode === mode))
+            if (hit !== undefined) return hit.childSessionId
             await sleep(150)
           }
           return undefined
@@ -592,7 +607,7 @@ window.__ModuleLoader__.load({
             )
 
             /**
-             * 开始页卡片：两个模式按钮，点一下就在当前主会话里建一个陪伴子会话。
+             * 开始页卡片：两个模式按钮，点一下就在当前主会话旁边开一个新的陪伴会话。
              * @param props 插槽标准属性（title、description、useTabInfo、t）。
              * @returns 卡片节点。
              */
@@ -610,8 +625,8 @@ window.__ModuleLoader__.load({
                     const commands = remoteCommands()
                     if (commands === undefined) throw new Error(t('noChannel'))
 
-                    const before = new Set((await catalogEntries(sessions, parentSessionId))
-                      .map((entry) => (entry === null || typeof entry !== 'object' ? undefined : entry.id)))
+                    const before = new Set((await linkEntries(sessions, parentSessionId))
+                      .map((item) => (item === null || typeof item !== 'object' ? undefined : item.childSessionId)))
                     const outcome = await runHostCommand({
                       commands,
                       sessions,
@@ -619,8 +634,10 @@ window.__ModuleLoader__.load({
                       line: `/companion new ${mode}`,
                     })
                     if (outcome.stage !== 'ok' || outcome.result?.ok !== true) throw new Error(t('commandFailed'))
+                    const receipt = outcome.result?.value?.result
+                    if (receipt?.kind === 'error') throw new Error(receipt.text ?? t('commandFailed'))
 
-                    const child = await pollChild(sessions, parentSessionId, before, `companion-${mode}`)
+                    const child = await pollLink(sessions, parentSessionId, before, mode)
                     if (child === undefined) throw new Error(t('timeout'))
 
                     tab.actions.openResource(companionAddress(parentSessionId, child, mode), { replaceTab: true })

@@ -212,17 +212,19 @@ bundle 里声明了一个 `agent-mode` Agent 预设（模式下拉里的「智�
 
 改动后如果模式下拉里没有「智能体模式」，把 `dsh-purewhite-toolkit` 关一次再开，或者重启 DSH。
 
-## 陪伴终端（右侧边栏旁路会话，2026-11-24 新增）
+## 陪伴终端（右侧边栏旁路会话，2026-11-24 新增；2026-12-06 改成独立会话）
 
-右侧边栏开始页多一张「陪伴终端」卡片，点一下就在当前主会话里派生一个子会话，标签里是「上输出、下输入」的对话。它回答「主会话现在在干什么」「刚才那个决定是什么」这类问题，不打断主对话，回答也不写进主对话记录。
+右侧边栏开始页多一张「陪伴终端」卡片，点一下就在主会话旁边开一个**独立的普通会话**，标签里是「上输出、下输入」的对话。它回答「主会话现在在干什么」「刚才那个决定是什么」这类问题，不打断主对话，回答也不写进主对话记录。
 
-- **两种模式**：卡片上「询问模式」「计划模式」两个按钮。询问模式就主会话正在做的事回答；计划模式先逐个追问细节，最后给一份可执行清单。模式在创建时固定（写在子会话的 spawn label 里），标签顶部只显示模式徽标——要换模式就新开一个。
+- **两种模式**：卡片上「询问模式」「计划模式」两个按钮。询问模式就主会话正在做的事回答；计划模式先逐个追问细节，最后给一份可执行清单。模式在创建时固定（写在伴侣会话日志的 `companion/link` 事件里），标签顶部只显示模式徽标——要换模式就新开一个。
 - **能看见主会话**：每次请求前，宿主把主会话最近 12 条模型可见消息拼成 `<main_session_record>` 放进运行时上下文。内容没变就不重复追加，变了才追加一条声明「替换更早版本」的快照。思考块、工具参数、系统消息不进摘要，工具结果截到 300 字符。
 - **思考只显示在生成过程中**：标签体里渲染一段作用域样式，把 `[data-variant='think'][data-state='ok']`（已结束的思考行）藏起来；生成中的 `data-state='running'` 照常显示。依赖的是宿主的语义属性，宿主哪天改名，规则会静默失效（思考重新显示），不会崩、不影响别处。
 - **历史折叠栏**：工具条右侧「历史」，展开后只列每轮的问题与最终回答（倒序），长回答可展开全文。
 - **只读**：陪伴会话固定用新增的 `companion` Agent 预设——由只读预设精简而来，去掉派子会话、工作流、定时任务、目标、present、插件管理；`readonly-guard` 的 `preset` 列表里也加上了它，首轮照样钉成 `read-only` + `never`。
 
-数据流：卡片 → 在主会话里执行 `/companion new <mode>` → 宿主 `startActivation({ provider: 'spawn', agentPreset: 'companion', label: 'companion-<mode>', delivery: 'caller' })` → 客户端从 `subagentCatalog` 的差值里拿到子会话 id → 打开 `dsh-resource://companion/session/<child>?parent=<main>&mode=<mode>`。对话区由插件自己在 `SessionProvider` 里直接渲染宿主的 `conversation.content` 工厂（`variant: 'embedded'`、`phase: 'active'`、`views` 固定成 Chat），输入框、流式输出、停止都是工厂给的。
+为什么是独立会话而不是子会话：子会话每结算一次，`dsh-subagent` 都会往父会话的收件箱塞一条「Background subagent … finished」完成通知（`manager.ts:1324-1346`，只有 `delivery: 'caller'` 的首次激活例外；后续用户消息走 `subagents/prompt` → `restoreTarget` → 默认 `delivery: 'parent'`），主会话因此被叫醒、自己起一轮。独立会话没有这条链路：不产生完成通知、不占子会话名额、不出现在「子智能体」列表里。
+
+数据流：卡片 → 在主会话里执行 `/companion new <mode>` → 宿主 `sessionController.create({ cwd, agentPreset: 'companion' })` 建一个普通会话 → 往新会话日志写 `companion/link { parentSessionId, mode }`、往主会话日志写 `companion/spawn { childSessionId, mode }` → `sessionController.prompt` 投递握手消息 → 客户端从主会话的 `companionLinks` 投影拿到新会话 id → 打开 `dsh-resource://companion/session/<child>?parent=<main>&mode=<mode>&kind=session`。对话区由插件自己在 `SessionProvider` 里直接渲染宿主的 `conversation.content` 工厂（`variant: 'embedded'`、`phase: 'active'`、`views` 固定成 Chat），输入框、流式输出、停止都是工厂给的。
 
 不走宿主的 `sidebar.chat.conversation` 插槽：2026-12-03 那台机器上的运行态里，这个插槽的占用者列表是空的（`ui-subagent` 包加载了、会话面板的「子智能体」一节也在，但它注册侧边栏会话标签那段没生效），`renderSlot` 出来是空的，标签里一片空白。宿主自己的侧边栏会话面板内部也是直接调这个工厂的（`dsh-client-ui-subagent/src/client/sidebar-chat/index.tsx:239-256`），插件照同一份契约调即可。代价是这属于宿主内部工厂，DSH 升级换签名就得跟着改；工厂拿不到时会显示一句提示，不会留空白。
 
@@ -231,15 +233,16 @@ bundle 里声明了一个 `agent-mode` Agent 预设（模式下拉里的「智�
 **限制**：
 
 - 新开一个陪伴终端会在主会话里留一行命令回执（和 `/plan`、`/compact` 同类）；要彻底消除需要改用自定义 HTTP 路由，本版没做。
-- 陪伴会话是主会话的子会话：计入每棵树默认 8 个的并发名额，主 Agent 的 `list_agents` 能看到它（label 是 `companion-plan` / `companion-ask`），也能给它发消息。
+- 陪伴会话是一个普通会话，不再是子会话、不占子会话名额；它会不会出现在侧边栏的会话列表里取决于宿主按 `cwd` 怎么归组（这一点我没验证）。
+- 老版本开的子会话标签（地址里没有 `kind=session`）仍然能打开：资源层按父会话地址 retain 子会话，只是那些旧会话仍会被主会话收到完成通知。
 - 窗口固定 12 条，所以它看到的是主会话的最近进展，不是整段历史；`digestWindow` 可调大。
-- 模式不支持中途切换；刷新页面后标签标题读的是子会话日志里的 label，不依赖内存状态。
+- 模式不支持中途切换；刷新页面后标签标题读的是会话日志里的 `companion/link` 事件，不依赖内存状态。
 
 配置（`cordis.patch.yml` 里 `companion` 行的 `config`）：
 
 | 键 | 默认 | 说明 |
 |---|---|---|
-| `enabled` | `true` | 关掉后不注册命令、投影与两段提示词 |
+| `enabled` | `true` | 关掉后不注册命令、三个投影与两段提示词 |
 | `preset` | `companion` | 陪伴会话使用的 Agent 预设；不可用时命令直接报错，不降级到可写预设 |
 | `digestWindow` | `12` | 注入的主会话消息条数 |
 | `digestMaxChars` | `8000` | 注入文本的总长上限（只剩一条超长消息时可能略超，不会为了凑数把它丢掉） |

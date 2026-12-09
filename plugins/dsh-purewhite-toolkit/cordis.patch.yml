@@ -328,8 +328,9 @@
         evidence: false
         writing: true
 
-# 陪伴终端：右侧边栏的旁路会话。宿主侧提供 `/companion` 命令、两个会话投影和两段
-# 提示词贡献；客户端侧提供标签类型、引导卡片、标签体与历史折叠栏。
+# 陪伴终端：右侧边栏的旁路会话。它是一个独立的普通会话（不是主会话的子会话），
+# 宿主侧提供 `/companion` 命令、三个会话投影（companionState / companionLinks /
+# companionTurns）和两段提示词贡献；客户端侧提供标签类型、引导卡片、标签体与历史折叠栏。
 - insert:
     - id: companion
       name: dsh-purewhite-toolkit/companion

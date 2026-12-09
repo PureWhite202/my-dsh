@@ -3,9 +3,13 @@
 
 import assert from 'node:assert/strict'
 import {
+  COMPANION_LINKS_PROJECTION,
   COMPANION_STATE_PROJECTION,
   COMPANION_TURNS_PROJECTION,
+  LINK_EVENT,
   MAX_HISTORY_TURNS,
+  MAX_LINKS,
+  SPAWN_EVENT,
   apply,
   companionLabel,
   handshakePrompt,
@@ -131,13 +135,24 @@ const fold = (definition, events) => events.reduce(
 )
 
 tests.push({
-  name: 'companionState：从 descriptor 取 label',
+  name: 'companionState：新式会话从 link 事件取模式与主会话',
+  run() {
+    const state = fold(COMPANION_STATE_PROJECTION, [
+      { type: 'turn/start', data: { turn: 1 } },
+      { type: LINK_EVENT, data: { parentSessionId: 'session-main', mode: 'plan' } },
+    ])
+    assert.deepEqual(state, { label: 'companion-plan', mode: 'plan', parentSessionId: 'session-main' })
+  },
+})
+
+tests.push({
+  name: 'companionState：老式子会话只补 label，不动别的',
   run() {
     const state = fold(COMPANION_STATE_PROJECTION, [
       { type: 'turn/start', data: { turn: 1 } },
       { type: 'subagent/descriptor', data: { version: 3, mode: 'continuable', provider: 'spawn', label: 'companion-plan' } },
     ])
-    assert.deepEqual(state, { label: 'companion-plan' })
+    assert.deepEqual(state, { label: 'companion-plan', mode: null, parentSessionId: null })
   },
 })
 
@@ -145,13 +160,43 @@ tests.push({
   name: 'companionState：无关事件返回同一引用',
   run() {
     const init = COMPANION_STATE_PROJECTION.init({}, 0)
-    assert.deepEqual(init, { label: null })
+    assert.deepEqual(init, { label: null, mode: null, parentSessionId: null })
     assert.equal(COMPANION_STATE_PROJECTION.apply(init, { type: 'turn/start', data: {} }), init)
     assert.equal(
       COMPANION_STATE_PROJECTION.apply(init, { type: 'subagent/descriptor', data: { mode: 'continuable' } }),
       init,
       '没有 label 时不该换引用',
     )
+    assert.equal(
+      COMPANION_STATE_PROJECTION.apply(init, { type: LINK_EVENT, data: { mode: 'nope' } }),
+      init,
+      '没有父会话 id 时不换引用',
+    )
+  },
+})
+
+tests.push({
+  name: 'companionLinks：主会话记下开过哪些陪伴会话',
+  run() {
+    const state = fold(COMPANION_LINKS_PROJECTION, [
+      { type: SPAWN_EVENT, data: { childSessionId: 'c1', mode: 'ask' } },
+      { type: 'turn/start', data: {} },
+      { type: SPAWN_EVENT, data: { childSessionId: '', mode: 'ask' } },
+      { type: SPAWN_EVENT, data: { childSessionId: 'c2', mode: 'plan' } },
+    ])
+    assert.deepEqual(state.items.map((item) => [item.childSessionId, item.mode]), [['c1', 'ask'], ['c2', 'plan']])
+  },
+})
+
+tests.push({
+  name: 'companionLinks：只留最近 MAX_LINKS 条',
+  run() {
+    const state = Array.from({ length: MAX_LINKS + 5 }, (_, index) => ({
+      type: SPAWN_EVENT,
+      data: { childSessionId: `c${index}`, mode: 'ask' },
+    })).reduce((current, event) => COMPANION_LINKS_PROJECTION.apply(current, event), COMPANION_LINKS_PROJECTION.init({}, 0))
+    assert.equal(state.items.length, MAX_LINKS)
+    assert.equal(state.items.at(-1).childSessionId, `c${MAX_LINKS + 4}`)
   },
 })
 
@@ -190,24 +235,37 @@ tests.push({
 /** 等一个宏任务，让 projection 注册的 promise 落定。 */
 const flush = () => new Promise((resolve) => setTimeout(resolve, 0))
 
-/** 只带 header 与日志的假会话。 */
+/** 只带 id、header、日志与 append 的假会话。 */
 function fakeSession(meta) {
-  return {
-    header: { id: meta.id, ...(meta.parentSession === undefined ? {} : { parentSession: meta.parentSession }) },
+  const appended = []
+  const session = {
+    id: meta.id,
+    header: {
+      id: meta.id,
+      ...(meta.cwd === undefined ? {} : { cwd: meta.cwd }),
+      ...(meta.agentPreset === undefined ? {} : { agentPreset: meta.agentPreset }),
+      ...(meta.parentSession === undefined ? {} : { parentSession: meta.parentSession }),
+    },
     fakeEvents: meta.events ?? [],
+    appended,
+    append(type, data) {
+      appended.push({ type, data })
+    },
     deriveMessages: meta.messages === undefined ? () => [] : () => meta.messages,
   }
+  return session
 }
 
 /**
  * 假宿主：只实现 apply 用到的那些面。
- * @param options `{ sessions, pendingProjection }`。
+ * @param options `{ sessions, pendingProjection, without, createdId, registerCreated, failCreate, failPrompt }`。
  */
 function fakeHost(options = {}) {
   const sections = {}
   const contexts = {}
   const commands = {}
-  const activations = []
+  const created = []
+  const prompts = []
   const sessionsById = new Map(options.sessions ?? [])
 
   const scopeFor = (names) => {
@@ -226,7 +284,7 @@ function fakeHost(options = {}) {
           register: (definition) => (options.pendingProjection === true
             ? new Promise(() => {})
             : Promise.resolve({
-              stateOf: (session) => (session?.fakeEvents ?? []).reduce(
+              stateOf: (session) => [...(session?.fakeEvents ?? []), ...(session?.appended ?? [])].reduce(
                 (state, event) => definition.apply(state, event),
                 definition.init({}, 0),
               ),
@@ -234,12 +292,19 @@ function fakeHost(options = {}) {
             })),
         }
       }
-      if (name === 'subagents') {
-        scope.subagents = {
-          startActivation: async (spec) => {
-            if (options.failActivation !== undefined) throw options.failActivation
-            activations.push(spec)
-            return { childId: 'child-1', name: spec.label, result: Promise.resolve({ stopReason: 'completed' }), dispose: async () => {} }
+      if (name === 'sessionController') {
+        scope.sessionController = {
+          create: async (request) => {
+            if (options.failCreate !== undefined) throw options.failCreate
+            created.push(request)
+            const id = options.createdId ?? 'child-1'
+            if (options.registerCreated !== false) sessionsById.set(id, fakeSession({ id }))
+            return { sessionId: id, agentPreset: request.agentPreset }
+          },
+          prompt: async (request) => {
+            if (options.failPrompt !== undefined) throw options.failPrompt
+            prompts.push(request)
+            return { accepted: true }
           },
         }
       }
@@ -255,7 +320,7 @@ function fakeHost(options = {}) {
     commands: { register: (spec) => { commands[spec.name] = spec; return () => {} } },
     sessions: { get: (id) => sessionsById.get(id) },
   }
-  return { ctx, sections, contexts, commands, activations, sessionsById }
+  return { ctx, sections, contexts, commands, created, prompts, sessionsById }
 }
 
 const DESCRIPTOR = (label) => ({ type: 'subagent/descriptor', data: { version: 3, mode: 'continuable', provider: 'spawn', label } })
@@ -294,45 +359,68 @@ tests.push({
 })
 
 tests.push({
-  name: '命令：成功时按 spec 派生',
+  name: '命令：新建独立会话并写两条标记事件',
   async run() {
-    const host = fakeHost()
+    const main = fakeSession({ id: 'main-1', cwd: 'D:/work' })
+    const host = fakeHost({ sessions: [['main-1', main]] })
     apply(host.ctx, {})
-    const result = await host.commands.companion.handler({ agent: { id: 'main-1' }, rawInput: 'new plan' })
+    await flush()
+
+    const result = await host.commands.companion.handler({ agent: { session: main }, rawInput: 'new plan' })
     assert.equal(result.kind, 'success')
     assert.ok(result.text.includes('计划模式'))
-    assert.equal(host.activations.length, 1)
-    const spec = host.activations[0]
-    assert.equal(spec.provider, 'spawn')
-    assert.equal(spec.agentPreset, 'companion')
-    assert.equal(spec.label, 'companion-plan')
-    assert.equal(spec.delivery, 'caller')
-    assert.equal(spec.parent.id, 'main-1')
-    assert.equal(spec.agentOptions, undefined, '不能传 agentOptions')
-    assert.equal(spec.prompt.length, 1)
-    assert.equal(spec.prompt[0].type, 'text')
-    assert.equal(typeof spec.signal?.aborted, 'boolean', '要自带一个能取消的信号')
+
+    assert.equal(host.created.length, 1)
+    assert.deepEqual(host.created[0], { cwd: 'D:/work', agentPreset: 'companion' })
+    assert.equal(host.prompts.length, 1)
+    assert.equal(host.prompts[0].sessionId, 'child-1')
+    assert.equal(host.prompts[0].mode, 'queue')
+    assert.equal(host.prompts[0].content[0].type, 'text')
+    assert.ok(host.prompts[0].content[0].text.includes('陪伴终端'))
+
+    const child = host.sessionsById.get('child-1')
+    assert.deepEqual(child.appended, [{ type: LINK_EVENT, data: { parentSessionId: 'main-1', mode: 'plan' } }])
+    assert.deepEqual(main.appended, [{ type: SPAWN_EVENT, data: { childSessionId: 'child-1', mode: 'plan' } }])
   },
 })
 
 tests.push({
-  name: '命令：subagents 缺失时报错且不派生',
+  name: '命令：新会话立刻能认出模式（不依赖投影就绪）',
   async run() {
-    const host = fakeHost({ without: ['subagents'] })
+    const main = fakeSession({ id: 'main-1' })
+    const host = fakeHost({ sessions: [['main-1', main]], pendingProjection: true })
     apply(host.ctx, {})
-    const result = await host.commands.companion.handler({ agent: { id: 'main-1' }, rawInput: 'new ask' })
+    await flush()
+
+    await host.commands.companion.handler({ agent: { session: main }, rawInput: 'new plan' })
+    const child = host.sessionsById.get('child-1')
+    assert.ok(
+      host.sections['companion:mode'].text({ agent: { session: child } }).includes('陪伴终端'),
+      '刚建好的会话应立刻拿到模式分区',
+    )
+  },
+})
+
+tests.push({
+  name: '命令：会话服务缺失时报错且不建会话',
+  async run() {
+    const main = fakeSession({ id: 'main-1' })
+    const host = fakeHost({ sessions: [['main-1', main]], without: ['sessionController'] })
+    apply(host.ctx, {})
+    const result = await host.commands.companion.handler({ agent: { session: main }, rawInput: 'new ask' })
     assert.equal(result.kind, 'error')
-    assert.ok(result.text.includes('子会话服务'))
-    assert.equal(host.activations.length, 0)
+    assert.ok(result.text.includes('会话服务'))
+    assert.equal(host.created.length, 0)
   },
 })
 
 tests.push({
-  name: '命令：派生抛错时返回 error 文本',
+  name: '命令：建会话抛错时返回 error 文本',
   async run() {
-    const host = fakeHost({ failActivation: new Error('PRESET_UNAVAILABLE') })
+    const main = fakeSession({ id: 'main-1' })
+    const host = fakeHost({ sessions: [['main-1', main]], failCreate: new Error('PRESET_UNAVAILABLE') })
     apply(host.ctx, {})
-    const result = await host.commands.companion.handler({ agent: { id: 'main-1' }, rawInput: 'new ask' })
+    const result = await host.commands.companion.handler({ agent: { session: main }, rawInput: 'new ask' })
     assert.equal(result.kind, 'error')
     assert.ok(result.text.includes('创建陪伴终端失败'))
     assert.ok(result.text.includes('PRESET_UNAVAILABLE'))
@@ -340,14 +428,26 @@ tests.push({
 })
 
 tests.push({
-  name: '命令：参数非法时返回用法',
+  name: '命令：拿不到父会话时报错',
   async run() {
     const host = fakeHost()
     apply(host.ctx, {})
-    const result = await host.commands.companion.handler({ agent: { id: 'main-1' }, rawInput: 'new fast' })
+    const result = await host.commands.companion.handler({ agent: { id: 'ghost' }, rawInput: 'new ask' })
+    assert.equal(result.kind, 'error')
+    assert.ok(result.text.includes('没有可用会话'))
+    assert.equal(host.created.length, 0)
+  },
+})
+tests.push({
+  name: '命令：参数非法时返回用法',
+  async run() {
+    const main = fakeSession({ id: 'main-1' })
+    const host = fakeHost({ sessions: [['main-1', main]] })
+    apply(host.ctx, {})
+    const result = await host.commands.companion.handler({ agent: { session: main }, rawInput: 'new fast' })
     assert.equal(result.kind, 'error')
     assert.ok(result.text.includes('new plan'))
-    assert.equal(host.activations.length, 0)
+    assert.equal(host.created.length, 0)
   },
 })
 

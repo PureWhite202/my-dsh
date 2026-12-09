@@ -1,19 +1,34 @@
 /**
  * companion — 陪伴终端（右侧边栏旁路会话）的宿主侧。
  *
+ * 陪伴终端是一个**独立的普通会话**（root session），不是主会话的子会话：
+ * 子会话每回答一次都会给父会话发一条「Background subagent … finished」完成通知，
+ * 主会话因此被叫醒、自己起一轮。独立会话没有这条链路，主会话全程不受影响。
+ *
  * 一块功能拆成四层，全部从这个文件出发：
  *   1. 纯函数：命令解析、主会话记录渲染、模式提示词（本段）；
- *   2. 会话投影：从子会话日志里认出「这是不是陪伴终端、哪种模式」，并给客户端
- *      攒一份「每轮问题 + 最终回答」的历史；
+ *   2. 会话投影：子会话日志里的 `companion/link` 说明「我是谁的陪伴终端、哪种模式」，
+ *      主会话日志里的 `companion/spawn` 记下「我开过哪些陪伴终端」（客户端按它找新会话）；
  *   3. 提示词贡献：模式系统分区 + 主会话记录的运行时上下文；
- *   4. `/companion` 命令：在主会话上派生一个新的只读子会话。
+ *   4. `/companion` 命令：新建一个普通会话，写两条标记事件，再把握手消息投进去。
  *
  * 依赖约定：不 import 任何 @deepseek-ai 包，消息与事件按宿主既有类型手写，
  * 和 readonly-guard / lazy-skills 保持同一套做法。
  */
 
-/** spawn label 前缀：`companion-plan` / `companion-ask`。模式就靠它持久化。 */
+import { randomUUID } from 'node:crypto'
+
+/** spawn label 前缀：老版本子会话用 `companion-plan` / `companion-ask` 记模式。 */
 export const LABEL_PREFIX = 'companion'
+
+/** 陪伴会话自己日志里的标记事件：我已挂在哪个主会话上、哪种模式。 */
+export const LINK_EVENT = 'companion/link'
+
+/** 主会话日志里的标记事件：我开过哪个陪伴会话。 */
+export const SPAWN_EVENT = 'companion/spawn'
+
+/** 主会话最多记多少条「开过谁」，够客户端找最新的那条就行。 */
+export const MAX_LINKS = 40
 
 /** 陪伴终端的两种模式。 */
 export const MODES = Object.freeze(['plan', 'ask'])
@@ -178,22 +193,62 @@ export function handshakePrompt(mode) {
 export const MAX_HISTORY_TURNS = 120
 
 /**
- * 从子会话自己的日志里认出「这是不是陪伴终端、哪种模式」。
+ * 从陪伴会话自己的日志里认出「这是谁的陪伴终端、哪种模式」。
  *
- * `subagent/descriptor` 由子会话的建立方写在首轮第一个请求之前，必带 label，
- * 所以宿主重启、刷新页面、冷恢复都不需要额外的内存状态。
+ * 新式会话写的是 `companion/link`（创建时由本插件追加，第一条用户消息之前就在）；
+ * 老式子会话没有这条事件，退回去读 `subagent/descriptor` 的 label，
+ * 父会话 id 取 header 的 parentSession。
  */
 export const COMPANION_STATE_PROJECTION = {
   key: 'companionState',
-  stateVersion: 1,
+  stateVersion: 2,
   stateSchema: { parse: (value) => value },
-  init: () => ({ label: null }),
+  init: () => ({ label: null, mode: null, parentSessionId: null }),
   apply(state, event) {
-    if (event === null || typeof event !== 'object' || event.type !== 'subagent/descriptor') return state
+    if (event === null || typeof event !== 'object') return state
+
+    if (event.type === LINK_EVENT) {
+      const data = event.data
+      if (data === null || typeof data !== 'object') return state
+      const mode = MODES.includes(data.mode) ? data.mode : null
+      const parentSessionId = typeof data.parentSessionId === 'string' && data.parentSessionId !== ''
+        ? data.parentSessionId
+        : null
+      const label = companionLabel(mode)
+      if (state.label === label && state.mode === mode && state.parentSessionId === parentSessionId) return state
+      return { label, mode, parentSessionId }
+    }
+
+    if (event.type !== 'subagent/descriptor') return state
     const data = event.data
     const label = data !== null && typeof data === 'object' && typeof data.label === 'string' ? data.label : null
     if (label === state.label) return state
-    return { label }
+    return { ...state, label }
+  },
+  wire: { viewSchema: { parse: (value) => value }, view: (state) => state },
+}
+
+/**
+ * 主会话日志里「我开过哪些陪伴终端」。
+ *
+ * 客户端创建完新会话后，就靠这条投影拿到新会话 id（命令回执只有文本）。
+ */
+export const COMPANION_LINKS_PROJECTION = {
+  key: 'companionLinks',
+  stateVersion: 1,
+  stateSchema: { parse: (value) => value },
+  init: () => ({ items: [] }),
+  apply(state, event) {
+    if (event === null || typeof event !== 'object' || event.type !== SPAWN_EVENT) return state
+    const data = event.data
+    if (data === null || typeof data !== 'object') return state
+    if (typeof data.childSessionId !== 'string' || data.childSessionId === '') return state
+    const items = [...state.items, {
+      childSessionId: data.childSessionId,
+      mode: MODES.includes(data.mode) ? data.mode : null,
+      time: typeof event.time === 'number' ? event.time : 0,
+    }]
+    return { items: items.length > MAX_LINKS ? items.slice(-MAX_LINKS) : items }
   },
   wire: { viewSchema: { parse: (value) => value }, view: (state) => state },
 }
@@ -320,7 +375,7 @@ function totalLength(lines) {
 /** 插件名；宿主按 cordis 约定读取。 */
 export const name = 'companion'
 
-/** 命令与会话是硬依赖；投影、系统提示词、子会话服务按需挂载。 */
+/** 命令与会话是硬依赖；投影、系统提示词、会话控制器按需挂载。 */
 export const inject = ['commands', 'sessions']
 
 /**
@@ -339,22 +394,47 @@ export function apply(ctx, config = {}) {
   /** 投影 handle 的持有者：注册是异步的，两个分区回调随时可能被调用。 */
   const projection = { handle: undefined }
 
-  const modeOf = (context) => {
-    const session = sessionOf(context)
-    if (session === undefined) return null
+  /** 刚建好的陪伴会话先记在内存里，投影没就绪也能立刻用。 */
+  const links = new Map()
+
+  /** 读投影里的陪伴会话状态；投影没就绪或抛错时给 undefined。 */
+  const stateOf = (session) => {
     const handle = projection.handle
-    if (handle === undefined || typeof handle.stateOf !== 'function') return null
+    if (handle === undefined || typeof handle.stateOf !== 'function') return undefined
+    if (session === undefined || session === null) return undefined
     try {
-      return modeFromLabel(handle.stateOf(session)?.label)
+      return handle.stateOf(session) ?? undefined
     } catch {
-      return null
+      return undefined
     }
   }
 
-  const isCompanion = (context, mode) => {
-    if (mode !== null) return true
+  /** 这个会话挂在哪个主会话上、哪种模式；不是陪伴会话时 null。 */
+  const linkOf = (context) => {
     const session = sessionOf(context)
-    return session?.header?.agentPreset === preset
+    if (session === undefined) return null
+    const cached = links.get(session.id)
+    if (cached !== undefined) return cached
+
+    const state = stateOf(session)
+    const mode = MODES.includes(state?.mode) ? state.mode : null
+    if (typeof state?.parentSessionId === 'string' && state.parentSessionId !== '') {
+      return { parentSessionId: state.parentSessionId, mode }
+    }
+
+    // 老式子会话，或投影还没就绪：只认 companion 预设与 companion-descriptor 的 label，
+    // 免得把主会话记录塞给别人的子会话。
+    const legacyMode = modeFromLabel(state?.label)
+    if (legacyMode === null && session?.header?.agentPreset !== preset) return null
+    const parentSessionId = session?.header?.parentSession
+    if (typeof parentSessionId !== 'string' || parentSessionId === '') return null
+    return { parentSessionId, mode: legacyMode }
+  }
+
+  const modeOf = (context) => {
+    const link = linkOf(context)
+    if (link !== null && link.mode !== null) return link.mode
+    return modeFromLabel(stateOf(sessionOf(context))?.label)
   }
 
   if (typeof ctx.inject !== 'function') return
@@ -362,25 +442,30 @@ export function apply(ctx, config = {}) {
   ctx.inject(['sessionProjections'], (scope) => {
     const projections = scope?.sessionProjections
     if (projections === undefined || projections === null || typeof projections.register !== 'function') return
-    let handle
+    const owned = []
     let disposed = false
-    void Promise.resolve(projections.register(COMPANION_STATE_PROJECTION)).then(
-      (registered) => {
-        if (disposed) {
-          void registered?.dispose?.()
-          return
-        }
-        projection.handle = registered
-      },
-      (error) => {
-        ctx.logger?.warn?.('companion: 会话投影注册失败：%s', messageOf(error))
-      },
-    )
+    const register = (definition) => {
+      void Promise.resolve(projections.register(definition)).then(
+        (registered) => {
+          if (disposed) {
+            void registered?.dispose?.()
+            return
+          }
+          owned.push(registered)
+          if (definition === COMPANION_STATE_PROJECTION) projection.handle = registered
+        },
+        (error) => {
+          ctx.logger?.warn?.('companion: 会话投影注册失败：%s', messageOf(error))
+        },
+      )
+    }
+    register(COMPANION_STATE_PROJECTION)
+    register(COMPANION_LINKS_PROJECTION)
     if (typeof ctx.effect === 'function') {
       ctx.effect(() => () => {
         disposed = true
         projection.handle = undefined
-        if (handle !== undefined) void handle.dispose?.()
+        for (const handle of owned) void handle?.dispose?.()
       }, 'companion: projection')
     }
   })
@@ -405,30 +490,24 @@ export function apply(ctx, config = {}) {
         name: 'companion:record',
         order: 900,
         text: (context) => {
-          const mode = modeOf(context)
-          if (!isCompanion(context, mode)) return ''
-          const session = sessionOf(context)
-          const parentId = session?.header?.parentSession
-          if (typeof parentId !== 'string' || parentId === '') return ''
-          const parent = typeof ctx.sessions?.get === 'function' ? ctx.sessions.get(parentId) : undefined
+          const link = linkOf(context)
+          if (link === null) return ''
+          const parent = typeof ctx.sessions?.get === 'function' ? ctx.sessions.get(link.parentSessionId) : undefined
           const messages = typeof parent?.deriveMessages === 'function' ? parent.deriveMessages() : []
-          return renderDigest(messages, { window: digestWindow, maxChars: digestMaxChars, sessionId: parentId })
+          return renderDigest(messages, {
+            window: digestWindow,
+            maxChars: digestMaxChars,
+            sessionId: link.parentSessionId,
+          })
         },
       })
     }
   })
 
-  const services = { subagents: undefined }
-  ctx.inject(['subagents'], (scope) => {
-    services.subagents = scope?.subagents
+  const services = { sessionController: undefined }
+  ctx.inject(['sessionController'], (scope) => {
+    services.sessionController = scope?.sessionController
   })
-
-  // 命令自己的取消通道：命令结算时宿主可能 abort 掉 invocation.signal，
-  // 直接用它会把刚建好的子会话一起杀掉。
-  const activationLifetime = new AbortController()
-  if (typeof ctx.effect === 'function') {
-    ctx.effect(() => () => { activationLifetime.abort() }, 'companion: activations')
-  }
 
   const commands = ctx.commands
   if (commands !== undefined && commands !== null && typeof commands.register === 'function') {
@@ -437,48 +516,106 @@ export function apply(ctx, config = {}) {
       description: '在右侧边栏新开一个陪伴终端：一个只读的旁路会话，能看到主会话记录',
       input: { hint: 'new plan | new ask' },
       handler: (invocation) => handleCompanionCommand({
-        subagents: services.subagents,
+        sessions: ctx.sessions,
+        sessionController: services.sessionController,
+        links,
         preset,
-        signal: activationLifetime.signal,
         invocation,
+        warn: (message) => ctx.logger?.warn?.(message),
       }),
     })
   }
 }
 
 /**
- * `/companion` 的处理。
- * @param options `{ subagents, preset, signal, invocation }`。
+ * `/companion` 的处理：新建一个普通会话，写两条标记事件，再把握手消息投进去。
+ *
+ * @param options `{ sessions, sessionController, links, preset, invocation, warn }`。
  * @returns 命令结果 `{ kind, text }`。
  */
-async function handleCompanionCommand({ subagents, preset, signal, invocation }) {
+async function handleCompanionCommand({ sessions, sessionController, links, preset, invocation, warn }) {
   const parsed = parseCommand(invocation?.rawInput)
   if (parsed.kind === 'error') return { kind: 'error', text: parsed.message }
 
-  if (subagents === undefined || subagents === null || typeof subagents.startActivation !== 'function') {
-    return { kind: 'error', text: '子会话服务不可用，无法新开陪伴终端。' }
+  if (sessionController === undefined || sessionController === null
+    || typeof sessionController.create !== 'function' || typeof sessionController.prompt !== 'function') {
+    return { kind: 'error', text: '会话服务不可用，无法新开陪伴终端。' }
   }
 
-  const parent = invocation?.agent
-  if (parent === undefined || parent === null) {
+  const parentSession = sessionOfAgent(invocation?.agent)
+    ?? (typeof sessions?.get === 'function' ? sessions.get(invocation?.agent?.id) : undefined)
+  if (parentSession === undefined || parentSession === null) {
     return { kind: 'error', text: '当前没有可用会话，无法新开陪伴终端。' }
   }
 
   try {
-    const activation = await subagents.startActivation({
-      provider: 'spawn',
+    const created = await sessionController.create({
+      cwd: typeof parentSession.header?.cwd === 'string' ? parentSession.header.cwd : undefined,
       agentPreset: preset,
-      label: companionLabel(parsed.mode),
-      prompt: [{ type: 'text', text: handshakePrompt(parsed.mode) }],
-      parent,
-      signal,
-      delivery: 'caller',
     })
-    // 子会话自己的结果不进入主会话，也不 await：这里只负责把它建起来。
-    void Promise.resolve(activation?.result).catch(() => {})
-    return { kind: 'success', text: `已在右侧边栏打开陪伴终端（${modeName(parsed.mode)}）。` }
+    const childId = created?.sessionId
+    if (typeof childId !== 'string' || childId === '') throw new Error('宿主没有返回新会话 id')
+
+    // 先写标记再投握手消息：首轮组装就要靠它认出「我是谁的陪伴终端、哪种模式」。
+    const link = { parentSessionId: parentSession.id, mode: parsed.mode }
+    links.set(childId, link)
+    if (links.size > MAX_LINKS * 5) links.delete(links.keys().next().value)
+    const child = typeof sessions?.get === 'function' ? sessions.get(childId) : undefined
+    if (!appendEvent(child, LINK_EVENT, link)) {
+      // 拿不到刚建好的会话对象时只影响首轮摘要，内存映射仍覆盖本次运行。
+      warn?.('companion: 没能把标记写进新会话，首轮可能缺少主会话记录')
+    }
+    appendEvent(parentSession, SPAWN_EVENT, { childSessionId: childId, mode: parsed.mode })
+
+    // 握手消息没投递成功不算建会话失败：会话已经在了，标签照样能打开，用户自己问就行。
+    let promptError
+    try {
+      await sessionController.prompt({
+        requestId: `companion-${randomUUID()}`,
+        sessionId: childId,
+        mode: 'queue',
+        content: [{ type: 'text', text: handshakePrompt(parsed.mode) }],
+      }, new AbortController().signal)
+    } catch (error) {
+      promptError = messageOf(error)
+      warn?.(`companion: 握手消息没投递成功：${promptError}`)
+    }
+
+    return {
+      kind: 'success',
+      text: promptError === undefined
+        ? `已在右侧边栏打开陪伴终端（${modeName(parsed.mode)}）。`
+        : `已在右侧边栏打开陪伴终端（${modeName(parsed.mode)}），但握手消息没投递成功：${promptError}`,
+    }
   } catch (error) {
     return { kind: 'error', text: `创建陪伴终端失败：${messageOf(error)}` }
+  }
+}
+
+/**
+ * 取 Agent 的会话对象。
+ * @param agent 命令调用方。
+ * @returns 会话；没有时 undefined。
+ */
+function sessionOfAgent(agent) {
+  const session = agent?.session
+  return session === null || session === undefined ? undefined : session
+}
+
+/**
+ * 往会话日志追加一条自定义事件；会话缺失或宿主拒绝时返回 false。
+ * @param session 会话对象。
+ * @param type 事件类型。
+ * @param data 事件负载。
+ * @returns 是否写入。
+ */
+function appendEvent(session, type, data) {
+  if (session === null || session === undefined || typeof session.append !== 'function') return false
+  try {
+    session.append(type, data)
+    return true
+  } catch {
+    return false
   }
 }
 
