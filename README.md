@@ -10,13 +10,11 @@
 | --- | --- | --- |
 | [dsh-turn-chime](plugins/dsh-turn-chime/) | 一轮结束、模型反问时各响一声；Windows 上结束音同时闪任务栏并保持高亮 | 自制 |
 | [dsh-auto-archive](plugins/dsh-auto-archive/) | 启动时归档闲置会话 | 自制 |
-| [superpowers-dsh](plugins/superpowers-dsh/SOURCE.md) | 技能与工作流：TDD、调试、计划、并行子代理、代码评审 | npm 0.5.0 |
 | [dsh-purewhite-toolkit](plugins/dsh-purewhite-toolkit/) | 自用工具集：machine_env、只读与智能体模式预设、技能懒加载、证据优先与写作规范注入 | 自制 |
-| [dsh-mnemon](plugins/dsh-mnemon/SOURCE.md) | 可插拔的上下文与记忆层：source、strategy 组合，带分层记忆与自演化技能 | npm 0.5.60 |
-| [dshmarket](plugins/dshmarket/SOURCE.md) | 插件市场：浏览、搜索、一键安装社区插件 | npm 1.86.0 |
-| [ds-harness-remote](plugins/ds-harness-remote/SOURCE.md) | P2P 端到端加密远程访问 DSH 工作区 | npm 0.6.9 |
-| [dsh-redo](plugins/dsh-redo/SOURCE.md) | 编辑或重试已发送的用户消息，原地重新生成 | npm 0.4.4 |
-| [dsh-direct-human-style](plugins/dsh-direct-human-style/SOURCE.md) | 常驻文风契约：直白风格与长文写作标准写进系统提示词，另带扫描、查清单、取全文三个工具 | npm 0.2.1 |
+| [dsh-mnemon](plugins/dsh-mnemon/SOURCE.md) | 可插拔的上下文与记忆层：source、strategy 组合，带分层记忆与自演化技能 | npm 0.5.68 |
+| [dshmarket](plugins/dshmarket/SOURCE.md) | 插件市场：浏览、搜索、一键安装社区插件 | npm 1.88.2 |
+| [ds-harness-remote](plugins/ds-harness-remote/SOURCE.md) | P2P 端到端加密远程访问 DSH 工作区 | npm 0.6.11 |
+| [dsh-redo](plugins/dsh-redo/SOURCE.md) | 编辑或重试已发送的用户消息，原地重新生成 | npm 0.7.1 |
 | [yue2-studio-mcp](plugins/yue2-studio-mcp/) | 把本机 YuE2 Studio 的按钮接成 MCP 工具（`mcp__yue2__*`） | 自制 |
 
 `dsh-talk-map-local`（会话地图本地大改版 v0.1.23）于 2026-11-17 从仓库移除：本机现用源码在 `default-workspace\dsh-talk-map`，需要历史版本时从 git 历史取（移除前最后一个提交 `e817cef`）。
@@ -32,6 +30,8 @@
 2026-12-04（续）：`dsh-turn-chime` 升到 0.2.0，结束音响的同一刻闪 Windows 任务栏并保持高亮到点回窗口，新增 `assets/flash-taskbar.cs`、`assets/build-flash-exe.ps1`、`assets/flash-taskbar.ps1`，配置项 `highlight`、`flashCount`、`flashProcess`、`flashCommand`，测试补三例（提问音不闪、结束音闪、`highlight=false` 不闪）；`dsh-purewhite-toolkit` 的陪伴会话标签体改用宿主 `conversation.content` 工厂直接渲染，不再借 `sidebar.chat.conversation` 插槽——2026-12-03 那台机器的运行态里这个插槽没有占用者，`renderSlot` 出来是空的，标签里一片空白；`client.js`、`README.md`、`test/client-module.test.mjs` 同步本机版。
 
 2026-12-09：`dsh-mnemon` 升到 0.5.60、`dshmarket` 升到 1.86.0；两条记录此前停在 0.5.59、1.85.2，本次按本机 desktop profile 与 `node_modules` 的实装版本对齐。
+
+2026-12-23：删除 `plugins/dsh-direct-human-style`、`plugins/superpowers-dsh` 两个本机未安装插件的记录；`config/AGENTS.md` 同步本机版（新增「前台键鼠红线」并重写「证据优先，减少幻觉」）；`dsh-mnemon` 升到 0.5.68、`dshmarket` 升到 1.88.2、`ds-harness-remote` 升到 0.6.11、`dsh-redo` 升到 0.7.1，按本机 desktop profile 与 `node_modules` 的实装版本对齐。
 
 ## 技能
 
